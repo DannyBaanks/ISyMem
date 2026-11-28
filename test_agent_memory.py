@@ -183,7 +183,8 @@ class IsymemTest(unittest.TestCase):
         lone.write_text(TOOL.read_text())
         p = subprocess.run([sys.executable, str(lone), "list"], capture_output=True, text=True, env=env)
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("no project configured", p.stderr)
+        self.assertIn("no memory bank configured", p.stderr)
+        self.assertIn("Nothing was created", p.stderr)
 
     def test_config_sets_root_user_and_claude_dir(self):
         proj = self.home / "work" / "My.Proj"
@@ -269,6 +270,103 @@ class IsymemTest(unittest.TestCase):
         out = self.run_cli("graph", "b").stdout
         self.assertIn("← a (alpha)", out)
         self.assertIn("a: → b (beta)", self.run_cli("graph", "alpha").stdout)
+
+    # ---- bank resolution must never depend on the cwd (@fail#1d08) ----
+
+    def _lone_copy(self) -> Path:
+        """A copy of the tool outside any project: the 'repo holding this file' fallback cannot apply."""
+        lone = self.home / "lone" / "agent_memory.py"
+        lone.parent.mkdir(exist_ok=True)
+        lone.write_text(TOOL.read_text(encoding="utf-8"))
+        return lone
+
+    def _cfg_env(self, cfg: Path, project_root=None) -> dict:
+        env = {k: v for k, v in self.env.items() if k != "ISYMEM_DIR"}
+        env.pop("ISYMEM_PROJECT_ROOT", None)
+        env["ISYMEM_CONFIG_DIR"] = str(cfg)
+        if project_root is not None:
+            cfg.mkdir(parents=True, exist_ok=True)
+            (cfg / "config.json").write_text(json.dumps({"project_root": str(project_root), "user": "Ana"}))
+        return env
+
+    def test_unconfigured_from_any_cwd_fails_and_creates_nothing(self):
+        lone = self._lone_copy()
+        cfg = self.home / "cfg-empty"  # exists but no config.json
+        cfg.mkdir()
+        env = self._cfg_env(cfg)
+        for cwd in (self.tmp.name, self.home, "/tmp"):
+            before = set(self.home.rglob("*"))
+            p = subprocess.run([sys.executable, str(lone), "list"], capture_output=True, text=True,
+                               env=env, cwd=cwd, timeout=60)
+            self.assertNotEqual(p.returncode, 0, f"cwd={cwd} should fail without configuration")
+            self.assertIn("no memory bank configured", p.stderr)
+            self.assertIn("Nothing was created", p.stderr)
+            after = set(self.home.rglob("*"))
+            self.assertEqual(before, after, f"cwd={cwd}: files were created by a read command")
+            self.assertFalse((Path(cwd) / "docs" / "agent" / "memory").exists(),
+                             f"cwd={cwd}: a bank was silently created in the cwd")
+            self.assertFalse((self.home / ".claude" / "projects").exists(), f"cwd={cwd}: ~/.claude/projects created")
+
+    def test_configured_project_resolves_same_bank_from_every_cwd(self):
+        lone = self._lone_copy()
+        proj = self.home / "work" / "Shared.Proj"
+        cfg = self.home / "cfg"
+        env = self._cfg_env(cfg, project_root=proj)
+        bank = self.home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(proj)) / "memory"
+        # seed the bank from the project itself (the project dir need not exist yet; cwd is the home)
+        p = subprocess.run([sys.executable, str(lone), "save", "one", "--name", "One", "--desc", "d"],
+                           capture_output=True, text=True, env=env, cwd=str(self.home), timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue((bank / "one.md").is_file())
+        other_repo = self.home / "other-repo"
+        other_repo.mkdir()
+        for cwd in ("/tmp", str(other_repo), str(self.home), str(proj)):
+            p = subprocess.run([sys.executable, str(lone), "show", "one"], capture_output=True, text=True,
+                               env=env, cwd=cwd, timeout=60)
+            self.assertEqual(p.returncode, 0, f"cwd={cwd}: {p.stderr}")
+            shown = p.stdout.splitlines()[0].removeprefix("# File: ")
+            self.assertEqual(Path(shown).resolve(), (bank / "one.md").resolve(), f"cwd={cwd}: not the configured bank")
+            self.assertFalse((other_repo / "docs").exists(), f"cwd={cwd}: wrote into an unrelated repo")
+        doc = subprocess.run([sys.executable, str(lone), "doctor"], capture_output=True, text=True,
+                             env=env, cwd="/tmp", timeout=60)
+        self.assertIn("Resolved via     : config", doc.stdout)
+        self.assertIn(str(bank), doc.stdout)
+
+    def test_repo_fallback_only_when_bank_already_exists(self):
+        # A copy inside <repo>/tools/ whose repo has NO bank yet must not become a bank by itself.
+        repo = self.home / "repo-without-bank"
+        (repo / "tools").mkdir(parents=True)
+        tool = repo / "tools" / "agent_memory.py"
+        tool.write_text(TOOL.read_text(encoding="utf-8"))
+        cfg = self.home / "cfg-none"  # does not exist at all
+        env = self._cfg_env(cfg)
+        p = subprocess.run([sys.executable, str(tool), "list"], capture_output=True, text=True,
+                           env=env, cwd=str(repo), timeout=60)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse((repo / "docs").exists(), "fallback created a bank in a repo that had none")
+        # Once the bank exists (e.g. created by an explicitly configured run), the fallback finds it.
+        (repo / "docs" / "agent" / "memory").mkdir(parents=True)
+        (repo / "docs" / "agent" / "memory" / "x.md").write_text(
+            "---\nname: x\ndescription: \"d\"\nmetadata:\n  type: project\n  project: p\n---\nbody\n")
+        p = subprocess.run([sys.executable, str(tool), "show", "x"], capture_output=True, text=True,
+                           env=env, cwd="/tmp", timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("body", p.stdout)
+        doc = subprocess.run([sys.executable, str(tool), "doctor"], capture_output=True, text=True,
+                             env=env, cwd="/tmp", timeout=60)
+        self.assertIn("Resolved via     : repo containing this file", doc.stdout)
+
+    def test_env_dir_override_beats_config_and_reports_it(self):
+        lone = self._lone_copy()
+        proj = self.home / "work" / "P"
+        env = self._cfg_env(self.home / "cfg", project_root=proj)
+        env["ISYMEM_DIR"] = str(self.mem)
+        self.run_cli("save", "z", "--name", "Z", "--desc", "d", env=env)
+        doc = subprocess.run([sys.executable, str(lone), "doctor"], capture_output=True, text=True,
+                             env=env, cwd="/tmp", timeout=60)
+        self.assertIn("Resolved via     : env ISYMEM_DIR", doc.stdout)
+        self.assertIn(str(self.mem.resolve()), doc.stdout)
+
 
 
 if __name__ == "__main__":
