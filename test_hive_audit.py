@@ -210,5 +210,89 @@ class Hive07RateAndIdempotency(base.HiveBase):
         self.assertEqual(a2.run("send", "beta", "otro", "--key", "k3")["rc"], 9)
 
 
+def events(path: Path) -> list[dict]:
+    out = []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+class Hive01LeaseAuthority(base.HiveBase):
+    """HIVE-01: a listening session keeps its lease; ended, dead or superseded sessions do not get
+    their authority back; two live sessions never share a nick."""
+
+    def test_listener_keeps_lease_for_three_periods_while_receiving(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo", "--lease", "5"])
+        log = self.tmp / "l.log"
+        b.spawn(log, "listen", "--json")
+        self.assertTrue(wait_for(lambda: any(e["event"] == "listening" for e in events(log))))
+        got = []
+        t0 = time.time()
+        while time.time() - t0 < 16:  # > 3 lease periods
+            time.sleep(4)
+            r = a.run("send", "beta", f"t={time.time() - t0:.0f}")
+            self.assertEqual(r["rc"], 0, r["err"])
+            got.append(sent_id(r["out"]))
+            self.assertEqual({x["nick"]: x["liveness"] for x in self.who(a)}.get("beta"), "alive")
+        self.assertTrue(wait_for(lambda: {e.get("id") for e in events(log) if e["event"] == "mail"} >= set(got)))
+
+    def test_revocation_stops_the_listener_and_cannot_be_renewed(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo", "--lease", "6"])
+        log = self.tmp / "l.log"
+        b.spawn(log, "listen", "--json")
+        self.assertTrue(wait_for(lambda: any(e["event"] == "listening" for e in events(log))))
+        # another agent cannot revoke beta in cooperative mode
+        self.assertEqual(a.run("revoke", "beta")["rc"], 4)
+        # the operator (CLI outside any session) can
+        r = subprocess.run([sys.executable, str(ISYMEM), "hive", "revoke", "beta", "--reason", "test"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(wait_for(lambda: any(e["event"] == "stopped" for e in events(log)), timeout=5))
+        stop = [e for e in events(log) if e["event"] == "stopped"][0]
+        self.assertIn("revoked", stop["reason"])
+        self.assertEqual(a.run("send", "beta", "x")["rc"], 3)
+        self.assertEqual(b.run("heartbeat")["rc"], 4)  # no longer resolves: must join again
+        b.ok("join", "--nick", "beta", "--project", "demo")  # re-validated through join
+        self.assertEqual(a.run("send", "beta", "x")["rc"], 0)
+
+    def test_owner_death_ends_listener_and_session(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo"])
+        sid = json.loads(b.ok("status", "--json"))["session"]
+        log = self.tmp / "l.log"
+        lpid = b.spawn(log, "listen", "--json")
+        self.assertTrue(wait_for(lambda: any(e["event"] == "listening" for e in events(log))))
+        b.kill()
+        self.assertTrue(wait_for(lambda: any(e["event"] == "stopped" for e in events(log)), timeout=8))
+        self.assertEqual({x["nick"]: x["liveness"] for x in self.who(a, "--all")}["beta"], "dead")
+        # a token holder cannot renew a session whose process is gone
+        env = dict(self.env, ISYMEM_HIVE_SESSION=sid, ISYMEM_HIVE_TOKEN="0" * 64)
+        r = subprocess.run([sys.executable, str(ISYMEM), "hive", "heartbeat"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 4)
+        with __import__("contextlib").suppress(ProcessLookupError, ChildProcessError):
+            os.waitpid(lpid, os.WNOHANG)
+
+    def test_stale_session_cannot_reclaim_a_taken_nick(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        old = self.agent("beta", ["--project", "demo", "--lease", "5"])
+        time.sleep(5.5)
+        self.assertEqual({x["nick"]: x["liveness"] for x in self.who(a, "--all")}["beta"], "stale")
+        new = self.agent("beta", ["--project", "demo"])  # stale nick is reused by a new live session
+        self.assertEqual(json.loads(new.ok("status", "--json"))["nick"], "beta")
+        r = old.run("heartbeat")
+        self.assertEqual(r["rc"], 4)
+        self.assertIn("superseded", r["err"])
+        self.assertEqual(old.run("send", "alfa", "sigo aqui")["rc"], 4)
+        alive = [x for x in self.who(a, "--all") if x["nick"] == "beta" and x["liveness"] == "alive"]
+        self.assertEqual(len(alive), 1)
+        # the old process can come back only as a new session with a new nick
+        self.assertIn("nick=beta-2", old.ok("join", "--nick", "beta", "--project", "demo"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

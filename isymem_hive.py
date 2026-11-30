@@ -635,6 +635,7 @@ def end_session(me: dict, status: str, reason: str) -> dict:
 def cmd_leave(a) -> int:
     me = resolve_self()
     s = end_session(me, "left", "leave")
+    poke_listener(s["session_id"])
     pend = db().execute(f"SELECT COUNT(*) FROM messages WHERE to_session=? AND {_not_terminal_sql()}",
                         (s["session_id"],)).fetchone()[0]
     log_event("leave", session=s["session_id"], nick=s["nick"])
@@ -642,19 +643,75 @@ def cmd_leave(a) -> int:
     return 0
 
 
+def cmd_revoke(a) -> int:
+    """End a session's authority now. Allowed for the session itself, or for an operator running the
+    CLI outside any registered session (the human's own terminal). In managed mode, also for the
+    policy's admins. A revoked session can only come back through a new `join` (re-validated)."""
+    me = resolve_self(required=False)
+    nick = (a.nick or (me or {}).get("nick") or "").lower()
+    if not nick:
+        raise HiveError("hive: give the nick to revoke")
+    targets = [s for s in list_sessions() if s["nick"] == nick and s["status"] not in ENDED]
+    if not targets:
+        raise HiveError(f"hive: no active session named {nick!r}", 3)
+    for s in targets:
+        if me is not None and me["session_id"] != s["session_id"] and not is_admin(me):
+            raise HiveError("hive: only the session itself, the operator (outside any session) or a policy "
+                            "admin can revoke", 4)
+        end_session(s, "revoked", a.reason or ("self" if me and me["session_id"] == s["session_id"] else "operator"))
+        poke_listener(s["session_id"])
+        log_event("revoke", session=s["session_id"], nick=nick, by=(me or {}).get("nick", "operator"))
+    print(f"HIVE REVOKE nick={nick} sessions={len(targets)}")
+    return 0
+
+
+def is_admin(s: dict) -> bool:
+    return False
+
+
+def poke_listener(sid: str) -> None:
+    """Tell a running listener to re-read its session (it exits if the session ended)."""
+    with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+        c.settimeout(NOTIFY_TIMEOUT)
+        c.connect(str(sock_path(sid)))
+        c.sendall(b'{"event": "session"}\n')
+        c.recv(16)
+
+
 def heartbeat(me: dict, status: str | None = None, force: bool = True) -> dict:
+    """Renew the lease. Only for a session that is still owned by its live process, has not
+    ended, and — if its lease already ran out — whose nick nobody else took meanwhile. A stale
+    session whose nick now belongs to another live session is marked `superseded` instead of
+    renewed, so two live sessions never share a nick."""
     t = now()
-    if not force and t - float(me.get("heartbeat_at", 0)) < HEARTBEAT_THROTTLE and not status:
+    throttle = min(HEARTBEAT_THROTTLE, float(me.get("lease_s") or DEFAULT_LEASE) / 3)
+    if not force and not status and t - float(me.get("heartbeat_at", 0)) < throttle \
+            and t < float(me.get("lease_expires_at", 0)):
         return me
+    refused = None
     with tx() as c:
         s = get_session(me["session_id"], c) or me
         if s["status"] in ENDED:
-            return s
-        s["heartbeat_at"] = t
-        s["lease_expires_at"] = t + float(s["lease_s"])
-        if status:
-            s["status"] = status
-        save_session(c, s)
+            refused = f"hive: session {s['nick']} is {s['status']} ({s.get('end_reason') or '-'}); join again"
+        elif not process_alive(s):
+            refused = f"hive: the process registered for {s['nick']} is gone; join again"
+        elif t > float(s["lease_expires_at"]) and any(
+                o["nick"] == s["nick"] and o["session_id"] != s["session_id"] and liveness(o) == "alive"
+                for o in list_sessions(c)):
+            s.update(status="superseded", left_at=t, end_reason="lease expired; nick taken by a live session")
+            save_session(c, s)
+            refused = f"hive: lease of {s['nick']} expired and another live session holds that nick; " \
+                      "this session is superseded (join again for a new nick)"
+        else:
+            s["heartbeat_at"] = t
+            s["lease_expires_at"] = t + float(s["lease_s"])
+            if status:
+                s["status"] = status
+            elif s["status"] not in ("active", "idle", "busy"):
+                s["status"] = "active"
+            save_session(c, s)
+    if refused:
+        raise HiveError(refused, 4)
     return s
 
 
@@ -1262,6 +1319,10 @@ def _peer_uid(conn: socket.socket) -> int | None:
         return None
 
 
+class _StopListening(Exception):
+    pass
+
+
 def cmd_listen(a) -> int:
     """Notification endpoint for one session: a private Unix socket. Emits one JSON line per new
     message on stdout (for a harness event loop / plugin to consume). Exits when the owning
@@ -1299,7 +1360,12 @@ def cmd_listen(a) -> int:
                 os.close(pidfd)
                 pidfd = None
     seen: set[str] = set()
-    stats = {"notified": 0, "duplicates_ignored": 0, "refused": 0, "loop_wakeups": 0}
+    stats = {"notified": 0, "duplicates_ignored": 0, "refused": 0, "loop_wakeups": 0, "renewals": 0}
+    # HIVE-01: the listener keeps its session's lease alive while the owner process lives. One renewal
+    # per lease/3 (300 s with the default lease): the idle cost is one short transaction per period.
+    renew_every = max(1.0, float(me["lease_s"]) / 3)
+    next_renew = now() + renew_every
+    end_reason = "timeout" if a.timeout else "owner-exited"
     deadline = now() + a.timeout if a.timeout else None
 
     def emit(obj):
@@ -1321,7 +1387,7 @@ def cmd_listen(a) -> int:
             if deadline and now() > deadline:
                 break
             fds = [srv] + ([pidfd] if pidfd is not None else [])
-            wait = 30.0 if pidfd is not None else 5.0
+            wait = min(30.0 if pidfd is not None else 5.0, max(0.0, next_renew - now()))
             if deadline:
                 wait = max(0.0, min(wait, deadline - now()))
             r, _, _ = select.select(fds, [], [], wait)
@@ -1330,6 +1396,14 @@ def cmd_listen(a) -> int:
                 break  # owner exited
             if pidfd is None and not process_alive(me):
                 break
+            if now() >= next_renew:
+                try:
+                    me = heartbeat(me)
+                    stats["renewals"] += 1
+                except HiveError as e:
+                    end_reason = str(e)
+                    break
+                next_renew = now() + renew_every
             if srv not in r:
                 continue
             while True:
@@ -1347,6 +1421,14 @@ def cmd_listen(a) -> int:
                     except (OSError, ValueError):
                         stats["refused"] += 1
                         continue
+                    if ev.get("event") == "session":  # revoke/leave poke: re-read our session
+                        with contextlib.suppress(OSError):
+                            conn.sendall(b"ok\n")
+                        cur = get_session(sid)
+                        if not cur or cur["status"] in ENDED:
+                            end_reason = f"session {(cur or {}).get('status', 'gone')}"
+                            raise _StopListening
+                        continue
                     mid = str(ev.get("id", ""))
                     m = get_msg(mid) if ID_RE.fullmatch(mid) else None
                     if not m or m["to_session"] != sid:  # never trust a notification
@@ -1363,7 +1445,7 @@ def cmd_listen(a) -> int:
                     stats["notified"] += 1
                     mark_available(sid, [mid], me, via="socket")
                     emit({"event": "mail", "id": mid, "from": m["from_nick"], "type": m["type"]})
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, _StopListening):
         pass
     finally:
         srv.close()
@@ -1371,7 +1453,7 @@ def cmd_listen(a) -> int:
             path.unlink()
         if pidfd is not None:
             os.close(pidfd)
-        emit({"event": "stopped", **stats})
+        emit({"event": "stopped", "reason": end_reason, **stats})
     return 0
 
 
@@ -1573,6 +1655,11 @@ def build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=hlp)
         p.add_argument("id")
         p.set_defaults(fn=fn)
+
+    p = sub.add_parser("revoke", help="End a session's authority (self, operator, or managed-mode admin)")
+    p.add_argument("nick", nargs="?", default="")
+    p.add_argument("--reason", default="")
+    p.set_defaults(fn=cmd_revoke)
 
     sub.add_parser("verify", help="Check store integrity, receipt chain and content hashes").set_defaults(fn=cmd_verify)
     sub.add_parser("gc", help="Expire, archive old terminal state").set_defaults(fn=cmd_gc)
