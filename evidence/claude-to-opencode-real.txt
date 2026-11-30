@@ -1,0 +1,20 @@
+# Real Claude Code (claude -p, hive hooks via --settings, --allowedTools 'Bash(isymem hive:*)') -> real OpenCode 1.19.6 (opencode serve + adapters/opencode/isymem-hive.js), 2026-11-30
+# OpenCode had no model provider: this shows delivery + notification inside OpenCode's process tree, not OpenCode's model reading it.
+
+## Claude Code final answer
+I sent the hello to `oc-gamma`, the only opencode agent listed. Send output: `HIVE SENT id=18eccf3ffae476c4f137bde6 to=oc-gamma type=status state=QUEUED notify=socket:ok`
+
+## who --all (after Claude's SessionEnd hook ran leave)
+HIVE WHO (2)
+  claude-alfa          left   left    claude     project=demo scopes=demo receive=inbox,claude-hook
+  oc-gamma             dead   active  opencode   project=demo scopes=demo receive=inbox
+
+## receipts (oc-gamma mailbox)
+{"at": "2026-11-30T11:30:25Z", "by": "claude-alfa", "by_session": "0ecd4e1122813e42fe57857e659040ef", "from_state": null, "hash": "3a5329195dd39efcedc6df3fec662a89e352c76bb76bf3da846c3b66f129faef", "msg": "18eccf3ffae476c4f137bde6", "note": "", "prev": "0000000000000000000000000000000000000000000000000000000000000000", "seq": 1, "to_state": "QUEUED", "via": "send"}
+{"at": "2026-11-30T11:30:25Z", "by": "oc-gamma", "by_session": "ad73ce15d6c96e4793d96579e962dba9", "from_state": "QUEUED", "hash": "f0628cc9316e0f15970e4b9183ed6bb9d6cc626956b7258634dd56962df1d457", "msg": "18eccf3ffae476c4f137bde6", "note": "", "prev": "3a5329195dd39efcedc6df3fec662a89e352c76bb76bf3da846c3b66f129faef", "seq": 2, "to_state": "AVAILABLE", "via": "socket"}
+
+## log.jsonl
+{"at": "2026-11-30T11:30:15Z", "created": true, "event": "join", "harness": "opencode", "nick": "oc-gamma", "session": "ad73ce15d6c96e4793d96579e962dba9"}
+{"at": "2026-11-30T11:30:21Z", "created": true, "event": "join", "harness": "claude", "nick": "claude-alfa", "session": "0ecd4e1122813e42fe57857e659040ef"}
+{"at": "2026-11-30T11:30:25Z", "event": "send", "frm": "claude-alfa", "hops": 0, "id": "18eccf3ffae476c4f137bde6", "scope": "demo", "to": "oc-gamma", "type": "status"}
+{"at": "2026-11-30T11:30:28Z", "event": "leave", "nick": "claude-alfa", "session": "0ecd4e1122813e42fe57857e659040ef"}

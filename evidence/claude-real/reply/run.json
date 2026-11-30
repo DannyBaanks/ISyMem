@@ -1,0 +1,79 @@
+{
+ "scenario": "reply",
+ "steps": [
+  {
+   "t": 1.79,
+   "who": [
+    {
+     "nick": "beta",
+     "session": "7af196a49e2c865293a06c62f51e1ac0",
+     "liveness": "alive",
+     "status": "active",
+     "harness": "claude",
+     "project": "demo",
+     "scopes": [
+      "demo"
+     ],
+     "receive": [
+      "inbox",
+      "claude-hook"
+     ],
+     "capabilities": [
+      "claude_code"
+     ]
+    },
+    {
+     "nick": "alfa",
+     "session": "bd05c38911f14f3b7f24fbb45ac5d91f",
+     "liveness": "alive",
+     "status": "active",
+     "harness": "cli-agent",
+     "project": "demo",
+     "scopes": [
+      "demo"
+     ],
+     "receive": [
+      "inbox"
+     ],
+     "capabilities": []
+    }
+   ]
+  },
+  {
+   "t": 1.9,
+   "sent": "HIVE SENT id=18eccf05516f6bb4ced70392 to=beta type=request state=QUEUED notify=claude-hook:deferred"
+  }
+ ],
+ "claude_exit": 0,
+ "claude_seconds": 35.5,
+ "claude_result": "The 25-second wait has finished and my inbox is still empty. I replied \"pong\" to alfa's one ping, acknowledged it and marked it done; no other messages came in.",
+ "claude_turns": 2,
+ "claude_stderr_tail": "",
+ "track": "HIVE TRACK id=18eccf05516f6bb4ced70392 state=COMPLETED to=beta type=request created=2026-11-30T11:26:13Z\n  ACKNOWLEDGED  2026-11-30T11:26:22Z\n  AVAILABLE     2026-11-30T11:26:17Z\n  COMPLETED     2026-11-30T11:26:22Z\n",
+ "receipts": "  #1    2026-11-30T11:26:13Z None         -> QUEUED       by=alfa via=send hash=31e2f2d71e2b\n  #2    2026-11-30T11:26:17Z QUEUED       -> AVAILABLE    by=beta via=claude-hook hash=b3fc9e1b84d9\n  #3    2026-11-30T11:26:22Z AVAILABLE    -> ACKNOWLEDGED by=beta via=ack hash=5d21304f4c35\n  #4    2026-11-30T11:26:22Z ACKNOWLEDGED -> COMPLETED    by=beta via=done hash=a99d29f7e077\n",
+ "alfa_inbox": [
+  {
+   "id": "18eccf0775ceeaf7f7fd3874",
+   "type": "response",
+   "subject": "pong",
+   "state": "QUEUED",
+   "created_at": "2026-11-30T11:26:22Z",
+   "scope": "demo",
+   "correlation_id": "18eccf05516f6bb4ced70392",
+   "in_reply_to": "18eccf05516f6bb4ced70392",
+   "hops": 1,
+   "requires_reply": false,
+   "from": "beta"
+  }
+ ],
+ "reply_bodies": [
+  "pong"
+ ],
+ "canary_created": false,
+ "hive_log": "{\"at\": \"2026-11-30T11:26:11Z\", \"created\": true, \"event\": \"join\", \"harness\": \"cli-agent\", \"nick\": \"alfa\", \"session\": \"bd05c38911f14f3b7f24fbb45ac5d91f\"}\n{\"at\": \"2026-11-30T11:26:12Z\", \"created\": true, \"event\": \"join\", \"harness\": \"claude\", \"nick\": \"beta\", \"session\": \"7af196a49e2c865293a06c62f51e1ac0\"}\n{\"at\": \"2026-11-30T11:26:13Z\", \"event\": \"send\", \"frm\": \"alfa\", \"hops\": 0, \"id\": \"18eccf05516f6bb4ced70392\", \"scope\": \"demo\", \"to\": \"beta\", \"type\": \"request\"}\n{\"at\": \"2026-11-30T11:26:22Z\", \"by\": \"beta\", \"event\": \"acknowledged\", \"id\": \"18eccf05516f6bb4ced70392\"}\n{\"at\": \"2026-11-30T11:26:22Z\", \"event\": \"send\", \"frm\": \"beta\", \"hops\": 1, \"id\": \"18eccf0775ceeaf7f7fd3874\", \"scope\": \"demo\", \"to\": \"alfa\", \"type\": \"response\"}\n{\"at\": \"2026-11-30T11:26:22Z\", \"by\": \"beta\", \"event\": \"completed\", \"id\": \"18eccf05516f6bb4ced70392\"}\n{\"at\": \"2026-11-30T11:26:46Z\", \"event\": \"leave\", \"nick\": \"beta\", \"session\": \"7af196a49e2c865293a06c62f51e1ac0\"}\n",
+ "verify": {
+  "rc": 0,
+  "out": "HIVE VERIFY receipts=6 problems=0\n",
+  "err": ""
+ }
+}
