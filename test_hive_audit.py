@@ -543,5 +543,83 @@ class Hive03Authority(base.HiveBase):
         self.assertNotIn(m_ops, ids)
 
 
+class Hive04Install(base.HiveBase):
+    """HIVE-04: install/undo only ever touch hive-owned entries and never lose a user's config."""
+
+    CMD = "isymem hive hook claude"
+
+    def setUp(self):
+        super().setUp()
+        self.s = self.tmp / "home" / ".claude" / "settings.json"
+        self.s.parent.mkdir(parents=True)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(ISYMEM), "hive", "install", "claude", "--settings", str(self.s), *args],
+                              env=self.env, capture_output=True, text=True)
+
+    def ours(self):
+        data = json.loads(self.s.read_text())
+        return {ev: sum(h.get("command") == self.CMD for g in gs for h in g["hooks"])
+                for ev, gs in data.get("hooks", {}).items()}
+
+    def test_invalid_json_is_rejected_untouched(self):
+        for bad in ("{ invalid json, // mid-edit\n", "[1, 2]", '{"hooks": "nope"}'):
+            self.s.write_text(bad)
+            r = self.cli()
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertEqual(self.s.read_text(), bad)
+            self.assertEqual(list(self.s.parent.glob("*.isymem-bak-*")), [])
+
+    def test_mixed_groups_repeated_install_and_undo(self):
+        cfg = {"model": "x", "permissions": {"allow": ["Bash(ls)"]},
+               "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"},
+                                             {"type": "command", "command": self.CMD}]}],
+                         "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}]}}
+        self.s.write_text(json.dumps(cfg))
+        os.chmod(self.s, 0o644)
+        for _ in range(3):
+            self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.ours(), {"Stop": 1, "PreToolUse": 0, "SessionStart": 1, "UserPromptSubmit": 1,
+                                       "PostToolUse": 1, "SessionEnd": 1})
+        self.assertIn("unchanged", self.cli().stdout)
+        for _ in range(3):
+            self.assertEqual(self.cli("--undo").returncode, 0)
+        data = json.loads(self.s.read_text())
+        self.assertEqual(data["model"], "x")
+        self.assertEqual(data["permissions"], cfg["permissions"])
+        self.assertEqual(data["hooks"]["Stop"], [{"hooks": [{"type": "command", "command": "mine"}]}])
+        self.assertEqual(data["hooks"]["PreToolUse"], cfg["hooks"]["PreToolUse"])
+        self.assertEqual(set(data["hooks"]), {"Stop", "PreToolUse"})
+        self.assertEqual(self.s.stat().st_mode & 0o777, 0o644)  # mode preserved
+        baks = list(self.s.parent.glob("*.isymem-bak-*"))
+        self.assertTrue(baks)
+        self.assertTrue(all(b.stat().st_mode & 0o777 == 0o600 for b in baks))
+
+    def test_concurrent_modification_aborts(self):
+        import isymem_hive as hv
+        self.s.write_text(json.dumps({"theme": "dark"}))
+        orig = hv._before_swap
+        hv._before_swap = lambda p: p.write_text(json.dumps({"theme": "light", "user": "edit"}))
+        old_env = dict(os.environ)
+        os.environ.update(ISYMEM_HIVE_DIR=self.env["ISYMEM_HIVE_DIR"])
+        try:
+            rc = hv.main(["install", "claude", "--settings", str(self.s)])
+        finally:
+            hv._before_swap = orig
+            os.environ.clear()
+            os.environ.update(old_env)
+            hv._DB = None
+        self.assertEqual(rc, 10)
+        self.assertEqual(json.loads(self.s.read_text()), {"theme": "light", "user": "edit"})
+
+    def test_concurrent_installs_add_one_entry(self):
+        self.s.write_text("{}")
+        procs = [subprocess.Popen([sys.executable, str(ISYMEM), "hive", "install", "claude", "--settings", str(self.s)],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(6)]
+        for p in procs:
+            p.communicate(timeout=60)
+        self.assertEqual(set(self.ours().values()), {1})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

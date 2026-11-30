@@ -1862,44 +1862,134 @@ def _hook_command() -> str:
     return "isymem hive hook claude"
 
 
-def cmd_install(a) -> int:
-    """Merge (never replace) Claude Code hook entries into a settings.json. Idempotent; --undo removes
-    only the entries this command added (identified by their command string)."""
-    if a.harness != "claude":
-        raise HiveError("hive: only `install claude` writes config. OpenCode/tmux/ISyCode: see docs/hive/INTEGRACION.md")
-    path = Path(a.settings).expanduser() if a.settings else HOME / ".claude" / "settings.json"
-    data = read_json(path, {}) if path.exists() else {}
-    if path.exists() and not isinstance(data, dict):
-        raise HiveError(f"hive: {path} is not a JSON object; not touching it")
-    before = json.dumps(data, sort_keys=True)
-    hooks = data.setdefault("hooks", {})
-    cmd = _hook_command()
+def _is_ours(h) -> bool:
+    return isinstance(h, dict) and h.get("command") == _hook_command()
+
+
+def merge_hooks(data: dict, undo: bool) -> dict:
+    """Pure function: returns a new settings dict. Install adds one hive entry per event unless one is
+    already there (in any group); undo removes ONLY hive entries, keeps foreign hooks that share a
+    group, and drops a group only when nothing else is left in it. Unrelated keys are untouched."""
+    out = json.loads(json.dumps(data))
+    hooks = out.get("hooks")
+    if hooks is None:
+        hooks = {}
+    if not isinstance(hooks, dict):
+        raise HiveError("hive: settings 'hooks' is not an object; not touching it")
     for ev in HOOK_EVENTS:
         groups = hooks.get(ev, [])
-        groups = [g for g in groups if not any(h.get("command") == cmd for h in g.get("hooks", []))]
-        if not a.undo:
-            entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}
+        if not isinstance(groups, list):
+            raise HiveError(f"hive: settings hooks.{ev} is not a list; not touching it")
+        present = any(_is_ours(h) for g in groups if isinstance(g, dict) for h in g.get("hooks", []) or [])
+        if undo:
+            kept = []
+            for g in groups:
+                if isinstance(g, dict) and isinstance(g.get("hooks"), list) and any(_is_ours(h) for h in g["hooks"]):
+                    rest = [h for h in g["hooks"] if not _is_ours(h)]
+                    if rest:
+                        kept.append(dict(g, hooks=rest))
+                else:
+                    kept.append(g)
+            groups = kept
+        elif not present:
+            entry = {"hooks": [{"type": "command", "command": _hook_command(), "timeout": 10}]}
             if ev == "PostToolUse":
-                entry["matcher"] = "*"
-            groups.append(entry)
+                entry = {"matcher": "*", **entry}
+            groups = groups + [entry]
         if groups:
             hooks[ev] = groups
         else:
             hooks.pop(ev, None)
-    if not hooks:
-        data.pop("hooks", None)
-    after = json.dumps(data, sort_keys=True)
-    status = "unchanged" if after == before else ("removed" if a.undo else "installed")
-    if not a.dry_run and after != before:
-        if path.exists():
-            backup = path.with_name(path.name + f".isymem-bak-{time.strftime('%Y%m%d%H%M%S')}")
-            backup.write_bytes(path.read_bytes())
+    if hooks:
+        out["hooks"] = hooks
+    else:
+        out.pop("hooks", None)
+    return out
+
+
+def _before_swap(path: Path) -> None:
+    """Test seam: called between computing the new settings and swapping them in."""
+
+
+def cmd_install(a) -> int:
+    """Merge (never replace) Claude Code hook entries into a settings.json (HIVE-04).
+
+    - unparseable or non-object JSON: refused, file untouched;
+    - only hive-owned entries are added or removed (foreign hooks in the same group stay);
+    - an exclusive lock serialises concurrent installs; the file's hash is re-checked right before the
+      atomic swap, so a concurrent edit by another program aborts the install instead of being lost;
+    - the original mode is kept, backups are 0600 and never overwritten; symlinks are followed.
+    Never run automatically: the user decides which settings file to change."""
+    import fcntl
+    if a.harness != "claude":
+        raise HiveError("hive: only `install claude` writes config. OpenCode/tmux/ISyCode: see docs/hive/INTEGRACION.md")
+    path = Path(a.settings).expanduser() if a.settings else HOME / ".claude" / "settings.json"
+    path = path.resolve() if path.is_symlink() else path
+    ensure_parent = not path.parent.exists()
+    if ensure_parent and not a.dry_run:
         ensure_dir(path.parent)
-        tmp = path.with_name(path.name + ".isymem.tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    print(f"HIVE INSTALL claude {path}: {status}{' (dry-run)' if a.dry_run else ''}")
-    return 0
+
+    def snapshot() -> tuple[bytes | None, dict]:
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return None, {}
+        try:
+            data = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+        except (UnicodeDecodeError, ValueError) as e:
+            raise HiveError(f"hive: {path} is not valid JSON ({type(e).__name__}); not touching it. Fix it and retry.")
+        if not isinstance(data, dict):
+            raise HiveError(f"hive: {path} is not a JSON object; not touching it")
+        return raw, data
+
+    lock_fd = None
+    if not a.dry_run:
+        lock_fd = os.open(path.with_name(f".{path.name}.isymem.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    try:
+        raw, data = snapshot()
+        new = merge_hooks(data, a.undo)
+        changed = canon(new) != canon(data)
+        status = "unchanged" if not changed else ("removed" if a.undo else "installed")
+        if a.dry_run or not changed:
+            print(f"HIVE INSTALL claude {path}: {status}{' (dry-run)' if a.dry_run else ''}")
+            return 0
+        text = json.dumps(new, indent=2, ensure_ascii=False) + "\n"
+        mode = (os.stat(path).st_mode & 0o777) if raw is not None else 0o600
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.isymem.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp, mode)
+            backup = None
+            if raw is not None:
+                backup = path.with_name(f"{path.name}.isymem-bak-{time.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2)}")
+                bfd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(bfd, "wb") as fh:
+                    fh.write(raw)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            _before_swap(path)
+            try:
+                current = path.read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current != raw:
+                raise HiveError(f"hive: {path} changed while installing (another program wrote it); nothing "
+                                "was replaced. Retry.", 10)
+            os.replace(tmp, path)
+            fsync_dir(path.parent)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+        print(f"HIVE INSTALL claude {path}: {status}" + (f" (backup {backup.name})" if backup else ""))
+        return 0
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
 
 
 # ------------------------------------------------------------------ parser
