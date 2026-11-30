@@ -1,0 +1,7 @@
+[
+ {"q": "<a real question you asked an agent before a risky action>", "kind": "rule", "expect": ["<slug-of-the-rule>"]},
+ {"q": "<a question whose answer is a project fact>", "kind": "fact", "expect": ["<slug>"]},
+ {"q": "<a question about a known failure>", "kind": "fail", "expect": ["<hub-slug>"], "anchor": "<text of the @fail line>"},
+ {"q": "<a question where an old memory was superseded>", "kind": "current", "expect": ["<current-slug>"], "avoid": ["<old-slug>"]},
+ {"q": "<a question two near-duplicate memories answer>", "kind": "dup", "expect": ["<slug-a>"], "dups": [["<slug-a>", "<slug-b>"]]}
+]
