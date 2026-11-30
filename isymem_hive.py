@@ -1711,8 +1711,10 @@ def cmd_listen(a) -> int:
                         continue
                     seen.add(mid)
                     stats["notified"] += 1
-                    mark_available(sid, [mid], me, via="socket")
+                    # emit first (the harness learns of it without waiting for the write lock), then
+                    # record AVAILABLE; a crash in between only leaves it QUEUED, never lost
                     emit({"event": "mail", "id": mid, "from": m["from_nick"], "type": m["type"]})
+                    mark_available(sid, [mid], me, via="socket")
     except (KeyboardInterrupt, _StopListening):
         pass
     finally:

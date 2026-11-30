@@ -678,5 +678,30 @@ class Hive08InertMetadata(base.HiveBase):
             self.assertNotIn("token", o)
 
 
+class Hive09BenchGates(unittest.TestCase):
+    """HIVE-09: persistence, notification and processing are separate gates."""
+
+    def test_each_gate_fails_on_its_own(self):
+        sys.path.insert(0, str(HERE / "bench"))
+        import hive_bench as hb
+        good = {"messages_planned": 2, "listener_exit_on_owner_death": True,
+                "persistence": {"lost": 0, "send_errors": 0, "stored": 2, "sent_ok": 2, "unexpected_rows": 0},
+                "notification": {"unnotified": 0, "duplicate_events": 0, "events_for_wrong_or_missing_message": 0},
+                "processing": {"completed": 2, "errors": 0, "completed_twice": 0}}
+        self.assertTrue(all(hb.compute_gates(good, {"x": {"pass": True}}, 0).values()))
+        for section, key, val, gate in (("persistence", "lost", 1, "persistence"),
+                                        ("notification", "unnotified", 1, "notification"),
+                                        ("notification", "duplicate_events", 1, "notification"),
+                                        ("processing", "completed", 1, "processing"),
+                                        ("processing", "completed_twice", 1, "processing")):
+            bad = json.loads(json.dumps(good))
+            bad[section][key] = val
+            g = hb.compute_gates(bad, {}, 0)
+            self.assertFalse(g[gate], (section, key))
+            self.assertEqual([k for k, v in g.items() if not v], [gate])
+        self.assertFalse(hb.compute_gates(good, {"x": {"pass": False}}, 0)["scenarios"])
+        self.assertFalse(hb.compute_gates(good, {}, 1)["persistence"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
