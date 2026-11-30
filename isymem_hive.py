@@ -77,7 +77,7 @@ TERMINAL = ("COMPLETED", "EXPIRED", "REJECTED", "FAILED")
 TRANSITIONS = {
     "QUEUED": ("AVAILABLE", "ACKNOWLEDGED", "EXPIRED", "REJECTED"),
     "AVAILABLE": ("ACKNOWLEDGED", "EXPIRED", "REJECTED"),
-    "ACKNOWLEDGED": ("COMPLETED", "FAILED", "REJECTED", "EXPIRED"),
+    "ACKNOWLEDGED": ("COMPLETED", "FAILED", "REJECTED", "EXPIRED", "AVAILABLE"),  # -> AVAILABLE = release
 }
 ENDED = ("left", "revoked", "superseded")
 NICK_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
@@ -983,17 +983,134 @@ def _transition_cmd(a, to: str, via: str) -> int:
         m = get_msg(a.id, c)
         if not m or m["to_session"] != sid:
             raise HiveError(f"hive: no message {a.id} in your mailbox", 3)
+        if m["state"] == "ACKNOWLEDGED" and m["accepted_by"] not in (None, sid) and to != "ACKNOWLEDGED":
+            raise HiveError(f"hive: {a.id} was accepted by another session ({str(m['accepted_by'])[:8]}); "
+                            f"`isymem hive reclaim {a.id}` first if that session is gone", 7)
+        accept = {"accepted_by": sid, "accepted_ts": now(), "attempt": int(m["attempt"]) + 1}
         if to in ("COMPLETED", "FAILED") and m["state"] in ("QUEUED", "AVAILABLE"):
-            set_state(c, m, "ACKNOWLEDGED", me, via="implicit-ack")
+            set_state(c, m, "ACKNOWLEDGED", me, via="implicit-ack", **accept)
         if m["state"] == to:
             changed = False
         else:
-            changed = set_state(c, m, to, me, via=via, note=note)
+            extra = accept if to == "ACKNOWLEDGED" else {}
+            changed = set_state(c, m, to, me, via=via, note=note, **extra)
             if not changed:
                 raise HiveError(f"hive: cannot move {a.id} from {m['state']} to {to}", 7)
     if changed:
         log_event(to.lower(), id=a.id, by=me["nick"])
-    print(f"HIVE {to} id={a.id} {'changed' if changed else 'ALREADY ' + to + ' (no-op; do not process twice)'}")
+    if changed:
+        print(f"HIVE {to} id={a.id} changed" + (f" attempt={m['attempt']} effect_key={effect_key(m)}"
+                                                if to == "ACKNOWLEDGED" else ""))
+    elif to == "ACKNOWLEDGED":
+        print(f"HIVE ACKNOWLEDGED id={a.id} ALREADY accepted (attempt {m['attempt']}): accepted is not finished; "
+              f"see `isymem hive track {a.id}`")
+    else:
+        print(f"HIVE {to} id={a.id} ALREADY {to} (no-op)")
+    return 0
+
+
+def effect_key(m: dict) -> str:
+    """Stable key for the external side effects of a request, shared by every attempt and by every
+    reassignment of it (follows previous_id to the original). Hive cannot make an external effect
+    exactly-once; a worker that tags its effects with this key can detect an earlier attempt."""
+    root, seen = m, set()
+    while root.get("previous_id") and root["previous_id"] not in seen:
+        seen.add(root["previous_id"])
+        nxt = get_msg(root["previous_id"])
+        if not nxt:
+            break
+        root = nxt
+    return f"hive-{root['id']}"
+
+
+def acceptor_alive(m: dict, c=None) -> bool:
+    if not m.get("accepted_by"):
+        return False
+    s = get_session(m["accepted_by"], c)
+    return bool(s) and liveness(s) in ("alive", "stale")
+
+
+def cmd_release(a) -> int:
+    """The acceptor gives an accepted message back (ACKNOWLEDGED -> AVAILABLE) without finishing it."""
+    me = resolve_self()
+    with tx() as c:
+        m = get_msg(a.id, c) if ID_RE.fullmatch(a.id) else None
+        if not m or m["to_session"] != me["session_id"]:
+            raise HiveError(f"hive: no message {a.id} in your mailbox", 3)
+        if m["state"] != "ACKNOWLEDGED":
+            raise HiveError(f"hive: {a.id} is {m['state']}, not accepted", 7)
+        set_state(c, m, "AVAILABLE", me, via="release", note=a.note or "released by acceptor", accepted_by=None)
+    print(f"HIVE RELEASED id={a.id} attempt={m['attempt']} (available again; effects of the released attempt are "
+          f"tagged {effect_key(m)})")
+    return 0
+
+
+def cmd_reclaim(a) -> int:
+    """Recover accepted-but-unfinished work: the current mailbox owner (e.g. after `join --resume`)
+    takes over a message whose acceptor session is no longer alive. Same state (ACKNOWLEDGED), new
+    attempt, receipt `reclaim`. Refused while the acceptor is alive: no two concurrent attempts."""
+    me = resolve_self()
+    with tx() as c:
+        m = get_msg(a.id, c) if ID_RE.fullmatch(a.id) else None
+        if not m or m["to_session"] != me["session_id"]:
+            raise HiveError(f"hive: no message {a.id} in your mailbox", 3)
+        if m["state"] != "ACKNOWLEDGED":
+            raise HiveError(f"hive: {a.id} is {m['state']}; only accepted work is reclaimed (use ack)", 7)
+        if m["accepted_by"] == me["session_id"]:
+            raise HiveError(f"hive: you already hold {a.id}", 7)
+        if acceptor_alive(m, c):
+            raise HiveError(f"hive: {a.id} is held by a live session; it must release it first", 7)
+        prev = m["accepted_by"]
+        c.execute("UPDATE messages SET accepted_by=?, accepted_ts=?, attempt=attempt+1 WHERE id=? AND state='ACKNOWLEDGED'",
+                  (me["session_id"], now(), m["id"]))
+        add_receipt(c, m, "ACKNOWLEDGED", "ACKNOWLEDGED", me, via="reclaim",
+                    note=f"attempt {int(m['attempt']) + 1}; previous acceptor {str(prev)[:8]} is gone")
+        m["attempt"] = int(m["attempt"]) + 1
+    print(f"HIVE RECLAIMED id={a.id} attempt={m['attempt']} effect_key={effect_key(m)} — an earlier attempt may "
+          "have run partially: check its effects before repeating them")
+    return 0
+
+
+def cmd_reassign(a) -> int:
+    """Sender-side recovery: move an unfinished message to another agent. In ONE transaction the
+    original becomes REJECTED (via=reassign) and a new message (previous_id = original, same
+    correlation and effect key) is queued for the new recipient. Refused while a live acceptor holds
+    it. Idempotent: reassigning the same message twice returns the first reassignment."""
+    me = resolve_self()
+    target_nick = a.to.lower()
+    with tx() as c:
+        m = get_msg(a.id, c) if ID_RE.fullmatch(a.id) else None
+        if not m or m["from_session"] != me["session_id"] and m["from_nick"] != me["nick"]:
+            raise HiveError(f"hive: {a.id} is not a message you sent", 3)
+        done = c.execute("SELECT * FROM messages WHERE previous_id=?", (m["id"],)).fetchone()
+        if done is not None:
+            print(f"HIVE DUPLICATE id={done['id']} to={done['to_nick']} (already reassigned)")
+            return 0
+        if m["state"] in TERMINAL:
+            raise HiveError(f"hive: {a.id} is {m['state']}; nothing to reassign", 7)
+        if m["state"] == "ACKNOWLEDGED" and acceptor_alive(m, c):
+            raise HiveError(f"hive: {a.id} is accepted by a live session; ask it to release first", 7)
+        target = find_live_by_nick(target_nick, c)
+        if target is None or target["session_id"] == m["to_session"]:
+            raise HiveError(f"hive: no other live registered agent {target_nick!r}", 3)
+        ok, why = _allowed(me, target, m["scope"])
+        if not ok:
+            raise HiveError(f"hive: refused: {why}", 3)
+        if not _rate_ok(c, me):
+            raise HiveError(f"hive: rate limit ({rate_per_min()}/min) for {me['nick']}; try later", 6)
+        new = dict(m)
+        t = now()
+        new.update(id=new_id(), to_session=target["session_id"], orig_to_session=target["session_id"],
+                   to_nick=target["nick"], from_session=me["session_id"], created_ts=t, expires_ts=t + m["ttl_s"],
+                   state="QUEUED", state_ts=t, attempt=int(m["attempt"]), accepted_by=None, accepted_ts=None,
+                   adopted_from=None, previous_id=m["id"], idempotency_key=f"reassign:{m['id']}")
+        new["content_sha256"] = content_hash(new)
+        set_state(c, m, "REJECTED", me, via="reassign", note=f"reassigned to {target['nick']} as {new['id']}")
+        c.execute(f"INSERT INTO messages({','.join(new)}) VALUES({','.join('?' * len(new))})", list(new.values()))
+        add_receipt(c, new, None, "QUEUED", me, via="reassign", note=f"reassigned from {m['id']}")
+        fault("reassign.before_commit")
+    notify(target, new)
+    print(f"HIVE REASSIGNED id={new['id']} to={target['nick']} previous={m['id']} effect_key={effect_key(new)}")
     return 0
 
 
@@ -1071,7 +1188,11 @@ def render_message(m: dict) -> str:
     hdr = (f"id={m['id']} type={m['type']} state={m['state']} from={m['from_nick']} "
            f"({m['from_harness']}) to={m['to_nick']} scope={m['scope']} created={iso(m['created_ts'])}\n"
            f"correlation={m['correlation_id']} in_reply_to={m['in_reply_to'] or '-'} hops={m['hops']} "
-           f"requires_reply={bool(m['requires_reply'])}\nsubject: {one_line(m['subject'], MAX_SUBJECT)}")
+           f"requires_reply={bool(m['requires_reply'])} attempt={m['attempt']} effect_key={effect_key(m)}\n"
+           f"subject: {one_line(m['subject'], MAX_SUBJECT)}")
+    if int(m["attempt"]) > 1 or m.get("previous_id"):
+        hdr += ("\nWARNING: an earlier attempt or recipient may have run part of this request. Check for effects "
+                f"tagged {effect_key(m)} before repeating side effects.")
     return f"{hdr}\n{FRAME_BEGIN.format(id=m['id'])}\n{body}\n{FRAME_END.format(id=m['id'])}\n" \
            "Authority stays with you and your harness rules. Reply: isymem hive send " \
            f"{m['from_nick']} \"...\" --reply-to {m['id']} · then ack/done/reject."
@@ -1732,6 +1853,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("nick", nargs="?", default="")
     p.add_argument("--reason", default="")
     p.set_defaults(fn=cmd_revoke)
+
+    p = sub.add_parser("release", help="Give back a message you accepted but will not finish")
+    p.add_argument("id")
+    p.add_argument("--note", default="")
+    p.set_defaults(fn=cmd_release)
+
+    p = sub.add_parser("reclaim", help="Take over accepted work whose acceptor session is gone")
+    p.add_argument("id")
+    p.set_defaults(fn=cmd_reclaim)
+
+    p = sub.add_parser("reassign", help="Sender: move an unfinished message to another agent")
+    p.add_argument("id")
+    p.add_argument("--to", required=True)
+    p.set_defaults(fn=cmd_reassign)
 
     sub.add_parser("verify", help="Check store integrity, receipt chain and content hashes").set_defaults(fn=cmd_verify)
     sub.add_parser("gc", help="Expire, archive old terminal state").set_defaults(fn=cmd_gc)

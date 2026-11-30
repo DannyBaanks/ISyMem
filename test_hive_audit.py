@@ -378,5 +378,84 @@ class Hive02HookPipeline(base.HiveBase):
         self.assertIn(mid, ctx)
 
 
+class Hive06AcceptedWork(base.HiveBase):
+    """HIVE-06: ACKNOWLEDGED means accepted, not completed; accepted-but-unfinished work can be
+    recovered or reassigned without two live attempts at once."""
+
+    def state(self, mid):
+        return self.sql("SELECT state, attempt, accepted_by FROM messages WHERE id=?", (mid,))[0]
+
+    def test_ack_is_acceptance_not_completion(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo"])
+        mid = sent_id(a.ok("send", "beta", "haz algo", "--type", "request"))
+        out = b.ok("ack", mid)
+        self.assertIn("attempt=1", out)
+        self.assertIn("effect_key=hive-" + mid, out)
+        again = b.ok("ack", mid)
+        self.assertIn("ALREADY accepted", again)
+        self.assertIn("not finished", again)
+        self.assertEqual(self.state(mid)["state"], "ACKNOWLEDGED")
+        import agent_memory
+        self.assertNotIn("it was handled: do not process it again", agent_memory.RULE_TEMPLATE)
+        self.assertIn("(you **accept** it; not finished)", agent_memory.RULE_TEMPLATE)
+
+    def test_interrupted_worker_is_recovered_by_its_successor(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo"])
+        mid = sent_id(a.ok("send", "beta", "migrar tabla", "--type", "request"))
+        b.ok("ack", mid)
+        b.kill()  # interrupted after accepting, before done
+        b2 = self.agent("beta", ["--project", "demo", "--resume"])
+        self.assertEqual(self.state(mid)["state"], "ACKNOWLEDGED")
+        r = b2.run("done", mid)
+        self.assertEqual(r["rc"], 7)  # cannot complete someone else's attempt silently
+        self.assertIn("reclaim", r["err"])
+        out = b2.ok("reclaim", mid)
+        self.assertIn("attempt=2", out)
+        self.assertIn("hive-" + mid, out)
+        shown = b2.ok("read", mid)
+        self.assertIn("WARNING: an earlier attempt", shown)
+        self.assertIn("effect_key=hive-" + mid, shown)
+        b2.ok("done", mid)
+        self.assertEqual(self.state(mid)["state"], "COMPLETED")
+        self.assertEqual(b2.run("verify")["rc"], 0)
+
+    def test_no_reclaim_or_reassign_while_acceptor_lives(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo"])
+        self.agent("gamma", ["--project", "demo"])
+        mid = sent_id(a.ok("send", "beta", "x", "--type", "request"))
+        b.ok("ack", mid)
+        self.assertEqual(a.run("reassign", mid, "--to", "gamma")["rc"], 7)
+        b.ok("release", mid)
+        self.assertEqual(self.state(mid)["state"], "AVAILABLE")
+        out = a.ok("reassign", mid, "--to", "gamma")
+        self.assertIn("REASSIGNED", out)
+
+    def test_sender_reassigns_work_of_a_dead_agent(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo"])
+        g = self.agent("gamma", ["--project", "demo"])
+        mid = sent_id(a.ok("send", "beta", "publicar release", "--type", "request"))
+        b.ok("ack", mid)
+        b.kill()
+        r = a.run("reassign", mid, "--to", "gamma", env={"ISYMEM_HIVE_FAULT": "reassign.before_commit"})
+        self.assertEqual(r["rc"], 137)
+        self.assertEqual(self.state(mid)["state"], "ACKNOWLEDGED")  # nothing half-done
+        self.assertEqual(self.sql("SELECT COUNT(*) n FROM messages")[0]["n"], 1)
+        out = a.ok("reassign", mid, "--to", "gamma")
+        new = sent_id(out)
+        self.assertIn("effect_key=hive-" + mid, out)
+        self.assertIn("DUPLICATE id=" + new, a.ok("reassign", mid, "--to", "gamma"))
+        self.assertEqual(self.state(mid)["state"], "REJECTED")
+        shown = g.ok("read", new)
+        self.assertIn("WARNING", shown)
+        self.assertIn("hive-" + mid, shown)
+        g.ok("ack", new)
+        g.ok("done", new)
+        self.assertEqual(a.run("verify")["rc"], 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
