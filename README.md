@@ -74,22 +74,28 @@ isymem add game-port --rule "the .exe is the artifact: native shims, no Wine"
 ## Hive: coordinación entre agentes (`isymem hive`)
 
 Los agentes vivos se registran, se descubren por nickname y se mandan mensajes por buzones
-persistentes, sin depender de Electron, de un proveedor ni de tmux. Los mensajes son datos no
-confiables: nunca se ejecutan ni conceden permisos.
+persistentes (SQLite WAL de la stdlib, una transacción por cambio), sin depender de Electron, de un
+proveedor ni de tmux. Los mensajes son datos no confiables: nunca se ejecutan ni conceden permisos.
+Por defecto el registro es **cooperativo** (los scopes son una declaración, no una autorización);
+con una política externa (`~/.config/isymem/hive-policy.json`) es **administrado** y falla cerrado.
 
 ```bash
 isymem hive join --nick alfa --project game-port      # registra este agente (pid + start time + lease)
 isymem hive who                                        # quién está vivo
 isymem hive send beta "¿revisas el loader?" --type request
 isymem hive inbox && isymem hive read <id>             # el receptor, en un punto seguro
-isymem hive ack <id> && isymem hive done <id>          # recibido ≠ hecho
-isymem hive listen --json                              # aviso push por socket Unix para un event loop
+isymem hive ack <id> && isymem hive done <id>          # aceptado ≠ hecho
+isymem hive release|reclaim <id>                       # devolver / retomar trabajo aceptado sin terminar
+isymem hive reassign <id> --to gamma                   # el emisor mueve un pedido sin terminar
+isymem hive listen --json                              # aviso push por socket Unix; renueva el lease
+isymem hive revoke <nick>                              # retirar una sesión (ella misma, el operador o un admin)
 isymem hive install claude                             # hooks de Claude Code (fusiona, idempotente)
 ```
 
 Documentación: [arquitectura](docs/hive/ARQUITECTURA.md) · [amenazas](docs/hive/AMENAZAS.md) ·
 [capacidades y limitaciones](docs/hive/CAPACIDADES.md) · [integración y rollback](docs/hive/INTEGRACION.md) ·
-[evidencia](docs/hive/EVIDENCIA.md). Adaptador OpenCode: `adapters/opencode/isymem-hive.js`.
+[evidencia](docs/hive/EVIDENCIA.md) · [auditoría V1.1](docs/hive/AUDITORIA-V1.1.md).
+Adaptador OpenCode: `adapters/opencode/isymem-hive.js`.
 
 ## Comandos
 

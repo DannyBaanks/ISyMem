@@ -8,6 +8,7 @@ remediation: after it, every check must print NOT_REPRODUCED.
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -112,8 +113,9 @@ def main() -> int:
         # HIVE-05: state write and receipt are two independent writes (crash between them)
         tmp, env = fresh()
         a = mk("alfa", env, ["--project", "demo"])
-        bj = json.loads(mk("beta-proc", env).ok("join", "--nick", "beta", "--project", "demo", "--json"))
-        check("HIVE-08b", "token" in bj, "join --json prints the session token without --print-token")
+        plain = json.loads(mk("plain-proc", env).ok("join", "--nick", "plain", "--project", "demo", "--json"))
+        check("HIVE-08b", "token" in plain, "join --json prints the session token without --print-token")
+        bj = json.loads(mk("beta-proc", env).ok("join", "--nick", "beta", "--project", "demo", "--json", "--print-token"))
         mid = sent_id(a.ok("send", "beta", "x"))
         code = ("import sys,os; sys.path.insert(0,%r); import isymem_hive as h\n"
                 "h.add_receipt=lambda *a,**k: os._exit(137)\n"
@@ -134,22 +136,26 @@ def main() -> int:
         check("HIVE-06", "it was handled: do not process it again" in rule,
               "setup rule: 'If `ack` says ALREADY, it was handled: do not process it again.'")
 
-        # HIVE-07a: rate limit check-then-write race
-        tmp, env = fresh(ISYMEM_HIVE_RATE="5")
-        a = mk("alfa", env, ["--project", "demo"])
-        mk("beta", env, ["--project", "demo"])
-        oks = []
+        # HIVE-07a: rate limit check-then-write race (a race: up to 5 rounds of 12 concurrent sends)
+        rounds = []
+        for _ in range(5):
+            tmp, env = fresh(ISYMEM_HIVE_RATE="5")
+            a = mk("alfa", env, ["--project", "demo"])
+            mk("beta", env, ["--project", "demo"])
+            oks = []
+            j = json.loads(mk("rater", env).ok("join", "--nick", "rater", "--project", "demo", "--json", "--print-token"))
+            renv = dict(env, ISYMEM_HIVE_SESSION=j["session"], ISYMEM_HIVE_TOKEN=j.get("token", ""))
 
-        def one():
-            oks.append(subprocess.run([sys.executable, str(HERE / "agent_memory.py"), "hive", "send", "beta", "x"],
-                                      env=dict(env, ISYMEM_HIVE_SESSION=sess, ISYMEM_HIVE_TOKEN=tok),
-                                      capture_output=True, text=True).returncode == 0)
-        j = json.loads(mk("rater", env).ok("join", "--nick", "rater", "--project", "demo", "--json", "--print-token"))
-        sess, tok = j["session"], j.get("token")
-        ts = [threading.Thread(target=one) for _ in range(12)]
-        [t.start() for t in ts]
-        [t.join() for t in ts]
-        check("HIVE-07a", sum(oks) > 5, f"{sum(oks)} of 12 concurrent sends accepted with a limit of 5/min")
+            def one():
+                oks.append(subprocess.run([sys.executable, str(HERE / "agent_memory.py"), "hive", "send", "beta", "x"],
+                                          env=renv, capture_output=True, text=True).returncode == 0)
+            ts = [threading.Thread(target=one) for _ in range(12)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            rounds.append(sum(oks))
+            if sum(oks) > 5:
+                break
+        check("HIVE-07a", max(rounds) > 5, f"accepted per round of 12 concurrent sends, limit 5/min: {rounds}")
         # HIVE-07b: reusing an idempotency key with different content reports success
         a.ok("send", "beta", "pagar 10", "--key", "k1")
         r = a.run("send", "beta", "pagar 1000", "--key", "k1")
@@ -165,8 +171,18 @@ def main() -> int:
 
         # HIVE-09: bench success condition ignores unnotified / unnecessary wakes
         src = (HERE / "bench" / "hive_bench.py").read_text()
-        cond = src[src.rindex("return 0 if"):].splitlines()[0]
-        check("HIVE-09", "unnotified" not in cond, f"bench exit condition: {cond.strip()}")
+        if "def compute_gates" in src:
+            sys.path.insert(0, str(HERE / "bench"))
+            import hive_bench as hb
+            ok_main = {"messages_planned": 2, "listener_exit_on_owner_death": True,
+                       "persistence": {"lost": 0, "send_errors": 0, "stored": 2, "sent_ok": 2, "unexpected_rows": 0},
+                       "notification": {"unnotified": 1, "duplicate_events": 1, "events_for_wrong_or_missing_message": 0},
+                       "processing": {"completed": 2, "errors": 0, "completed_twice": 0}}
+            g = hb.compute_gates(ok_main, {}, 0)
+            check("HIVE-09", all(g.values()), f"bench gates with 1 unnotified + 1 duplicate event: {g}")
+        else:
+            cond = src[src.rindex("return 0 if"):].splitlines()[0]
+            check("HIVE-09", "unnotified" not in cond, f"bench exit condition: {cond.strip()}")
 
         # RECALL-01: supersession cycle demotes both; transitive chain flags the middle one
         mem = tmp / "mem2"
@@ -177,7 +193,9 @@ def main() -> int:
         w("b", "Supersedes [[a]]", "deploy uses port 9090")
         (mem / "MEMORY.md").write_text("- [A](a.md) — x\n- [B](b.md) — y\n")
         out = run_cli(dict(env, ISYMEM_DIR=str(mem)), "recall", "deploy port").stdout
-        check("RECALL-01", "cycle" not in out.lower(),
+        rows = [ln.split()[1] for ln in out.splitlines()[1:] if re.match(r"^\s+-?\d+\.\d+\s+\S+", ln)]
+        warned = "cycle" in out.lower() or "ciclo" in out.lower()
+        check("RECALL-01", not warned or not {"a", "b"} <= set(rows),
               f"supersession cycle a<->b, no warning; contradictory b folded away as a duplicate: {out.strip().splitlines()[-1].strip()[:110]}")
     finally:
         for a in agents:
@@ -187,7 +205,7 @@ def main() -> int:
                 pass
     n = sum(1 for _, r, _ in RESULTS if r)
     print(f"\n{n} of {len(RESULTS)} findings reproduced")
-    return 0
+    return 1 if n and "--expect-none" in sys.argv else 0
 
 
 if __name__ == "__main__":

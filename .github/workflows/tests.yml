@@ -13,7 +13,11 @@ jobs:
         with:
           python-version: "3.12"
       # Sin ziggrep en CI: cubre el camino de respaldo en Python de las anclas.
-      - run: python3 -m py_compile agent_memory.py isymem_hive.py && python3 test_agent_memory.py
+      - run: python3 -m py_compile agent_memory.py isymem_hive.py bench/hive_bench.py && python3 test_agent_memory.py
       - run: python3 test_recall.py && python3 bench/recall_eval.py > /dev/null
       - run: python3 test_isymem_hive.py
-      - run: python3 bench/hive_bench.py --agents 10 --per-agent 5 --idle-seconds 2
+      # V1.1 audit: one regression class per finding, then the original reproductions must all fail
+      - run: python3 test_hive_audit.py
+      - run: python3 tests/audit_repro_v1.py --expect-none
+      # separate gates: persistence, notification, processing, scenarios
+      - run: python3 bench/hive_bench.py --agents 10 --per-agent 5 --idle-seconds 2 --long-seconds 16

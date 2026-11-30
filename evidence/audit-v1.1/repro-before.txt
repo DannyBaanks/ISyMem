@@ -1,3 +1,4 @@
+# tests/audit_repro_v1.py (this branch's version) run against main 4ab7273 (Hive V1), 2026-11-30T13:00:49Z
 HIVE-01    REPRODUCED      send to a listening agent after one short lease: rc=3 hive: no live registered agent 'beta' (see `isymem hive who`). Unregistered reci
 HIVE-02a   REPRODUCED      Stop emitted 0 bytes; next UserPromptSubmit mentions message: False
 HIVE-02b   REPRODUCED      3 of 8 messages never shown by any hook
@@ -5,10 +6,10 @@ HIVE-03    REPRODUCED      rejoin added scope: scopes=['demo', 'prod-secrets']
 HIVE-04a   REPRODUCED      install rewrote an unparseable settings.json
 HIVE-04b   REPRODUCED      after undo, Stop hooks left: []
 HIVE-08b   REPRODUCED      join --json prints the session token without --print-token
-HIVE-05    REPRODUCED      kill between state write and receipt: exit=137; verify rc=1: 1aa89551 message 18ecd21d4b0297f244cd9923: state ACKNOWLEDGED != last receipt QUEUED
+HIVE-05    REPRODUCED      kill between state write and receipt: exit=137; verify rc=1: dd9bd962 message 18ecd430f02a30e568f66c2e: state ACKNOWLEDGED != last receipt QUEUED
 HIVE-06    REPRODUCED      setup rule: 'If `ack` says ALREADY, it was handled: do not process it again.'
-HIVE-07a   REPRODUCED      7 of 12 concurrent sends accepted with a limit of 5/min
-HIVE-07b   REPRODUCED      same key, different body: rc=0 out=HIVE DUPLICATE id=fadf996a70bc4696f6fc5ae6 state=QUEUED (sam
+HIVE-07a   REPRODUCED      accepted per round of 12 concurrent sends, limit 5/min: [7]
+HIVE-07b   REPRODUCED      same key, different body: rc=0 out=HIVE DUPLICATE id=89250930012987892e31c6fd state=QUEUED (sam
 HIVE-08    REPRODUCED      body text appears in hook context through the default subject
 HIVE-09    REPRODUCED      bench exit condition: return 0 if res["lost"] == 0 and res["send_errors"] == 0 and res["verify_rc"] == 0 else 1
 RECALL-01  REPRODUCED      supersession cycle a<->b, no warning; contradictory b folded away as a duplicate: 0.77  a                                    [project, general, 0d]  deploy uses port 8080  [SUPERSEDED by b]  (

@@ -1,0 +1,17 @@
+# tests/audit_repro_v1.py --expect-none run against this branch, 2026-11-30T13:00:59Z
+HIVE-01    NOT_REPRODUCED  send to a listening agent after one short lease: rc=0 
+HIVE-02a   NOT_REPRODUCED  Stop emitted 0 bytes; next UserPromptSubmit mentions message: True
+HIVE-02b   NOT_REPRODUCED  0 of 8 messages never shown by any hook
+HIVE-03    NOT_REPRODUCED  rejoin added scope: scopes=['demo']
+HIVE-04a   NOT_REPRODUCED  install rewrote an unparseable settings.json
+HIVE-04b   NOT_REPRODUCED  after undo, Stop hooks left: ['mine']
+HIVE-08b   NOT_REPRODUCED  join --json prints the session token without --print-token
+HIVE-05    NOT_REPRODUCED  kill between state write and receipt: exit=137; verify rc=0: HIVE VERIFY receipts=1 problems=0
+HIVE-06    NOT_REPRODUCED  setup rule: 'If `ack` says ALREADY, it was handled: do not process it again.'
+HIVE-07a   NOT_REPRODUCED  accepted per round of 12 concurrent sends, limit 5/min: [5, 5, 5, 5, 5]
+HIVE-07b   NOT_REPRODUCED  same key, different body: rc=9 out=
+HIVE-08    NOT_REPRODUCED  body text appears in hook context through the default subject
+HIVE-09    NOT_REPRODUCED  bench gates with 1 unnotified + 1 duplicate event: {'persistence': True, 'notification': False, 'processing': True, 'scenarios': True, 'listener_exit': True}
+RECALL-01  NOT_REPRODUCED  supersession cycle a<->b, no warning; contradictory b folded away as a duplicate: aviso: a: ciclo de Supersedes (a <- b ...): nadie se degrada, resolver a mano
+
+0 of 14 findings reproduced
