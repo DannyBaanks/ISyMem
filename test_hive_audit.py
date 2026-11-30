@@ -134,5 +134,81 @@ class Hive05FaultConsistency(base.HiveBase):
         self.assertEqual(x.run("verify")["rc"], 0)
 
 
+class Hive07RateAndIdempotency(base.HiveBase):
+    """HIVE-07: the rate limit is counted and reserved atomically; idempotency keys reject
+    incompatible reuse instead of reporting success."""
+
+    def token_env(self, nick, **extra):
+        j = json.loads(self.agent(nick).ok("join", "--nick", nick, "--project", "demo", "--json", "--print-token"))
+        return dict(self.env, ISYMEM_HIVE_SESSION=j["session"], ISYMEM_HIVE_TOKEN=j["token"], **extra)
+
+    def cli(self, env, *args):
+        return subprocess.run([sys.executable, str(ISYMEM), "hive", *args], env=env, capture_output=True, text=True)
+
+    def test_concurrent_sends_respect_the_limit(self):
+        self.agent("beta", ["--project", "demo"])
+        env = self.token_env("rater", ISYMEM_HIVE_RATE="5")
+        results = []
+        ts = [threading.Thread(target=lambda: results.append(self.cli(env, "send", "beta", "x").returncode))
+              for _ in range(16)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(results.count(0), 5, results)
+        self.assertEqual(results.count(6), 11, results)
+        self.assertEqual(self.sql("SELECT COUNT(*) n FROM messages")[0]["n"], 5)
+
+    def test_rejoin_does_not_reset_the_budget(self):
+        self.agent("beta", ["--project", "demo"])
+        a = self.agent("alfa", ["--project", "demo"], ISYMEM_HIVE_RATE="3")
+        for _ in range(3):
+            a.ok("send", "beta", "x")
+        a.ok("leave")
+        a.ok("join", "--nick", "alfa", "--project", "demo")
+        self.assertEqual(a.run("send", "beta", "x")["rc"], 6)
+
+    def test_key_reuse(self):
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo"])
+        mid = sent_id(a.ok("send", "beta", "pagar 10", "--key", "k1"))
+        # same key, same content: duplicate, nothing re-sent
+        self.assertIn("DUPLICATE", a.ok("send", "beta", "pagar 10", "--key", "k1"))
+        # same key, different body / type / recipient: refused, nothing stored
+        for extra in (["beta", "pagar 1000"], ["beta", "pagar 10", "--type", "request"]):
+            r = a.run("send", *extra, "--key", "k1")
+            self.assertEqual(r["rc"], 9, r)
+            self.assertIn("KEY CONFLICT", r["err"])
+        self.agent("gamma", ["--project", "demo"])
+        self.assertEqual(a.run("send", "gamma", "pagar 10", "--key", "k1")["rc"], 9)
+        self.assertEqual(self.sql("SELECT COUNT(*) n FROM messages")[0]["n"], 1)
+        # concurrent duplicates with the same key and content: exactly one stored
+        env = dict(self.env)
+        j = json.loads(self.agent("c").ok("join", "--nick", "carga", "--project", "demo", "--json", "--print-token"))
+        env.update(ISYMEM_HIVE_SESSION=j["session"], ISYMEM_HIVE_TOKEN=j["token"])
+        rcs = []
+        ts = [threading.Thread(target=lambda: rcs.append(self.cli(env, "send", "beta", "una vez", "--key", "k2")))
+              for _ in range(8)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertTrue(all(r.returncode == 0 for r in rcs))
+        self.assertEqual(sum("HIVE SENT" in r.stdout for r in rcs), 1)
+        self.assertEqual(self.sql("SELECT COUNT(*) n FROM messages WHERE idempotency_key='k2'")[0]["n"], 1)
+        # after the first one is finished or expired, the key is still spent (no silent re-delivery)
+        b.ok("done", mid)
+        self.assertIn("DUPLICATE id=" + mid + " state=COMPLETED", a.ok("send", "beta", "pagar 10", "--key", "k1"))
+
+    def test_key_survives_expiry_and_rejoin(self):
+        a = self.agent("alfa", ["--project", "demo"], ISYMEM_HIVE_MIN_TTL="1")
+        b = self.agent("beta", ["--project", "demo"])
+        mid = sent_id(a.ok("send", "beta", "corto", "--key", "k3", "--ttl", "1"))
+        time.sleep(1.3)
+        b.ok("inbox")
+        self.assertEqual(self.sql("SELECT state FROM messages WHERE id=?", (mid,))[0]["state"], "EXPIRED")
+        self.assertIn("state=EXPIRED", a.ok("send", "beta", "corto", "--key", "k3", "--ttl", "1"))
+        a.kill()
+        a2 = self.agent("alfa", ["--project", "demo"])
+        self.assertIn("DUPLICATE", a2.ok("send", "beta", "corto", "--key", "k3", "--ttl", "1"))
+        self.assertEqual(a2.run("send", "beta", "otro", "--key", "k3")["rc"], 9)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

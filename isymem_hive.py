@@ -800,8 +800,9 @@ def expire_due(sid: str | None = None) -> int:
 
 
 def _rate_ok(c, me: dict) -> bool:
-    n = c.execute("SELECT COUNT(*) FROM messages WHERE from_session=? AND created_ts > ?",
-                  (me["session_id"], now() - 60)).fetchone()[0]
+    # per nick and uid, not per session: leaving and joining again does not reset the budget
+    n = c.execute("SELECT COUNT(*) FROM messages m JOIN sessions s ON s.session_id = m.from_session "
+                  "WHERE m.from_nick=? AND s.uid=? AND m.created_ts > ?", (me["nick"], me["uid"], now() - 60)).fetchone()[0]
     return n < rate_per_min()
 
 
@@ -870,12 +871,19 @@ def cmd_send(a) -> int:
         if not ok:
             log_event("rejected", frm=me["nick"], to=target_nick, reason=why)
             raise HiveError(f"hive: refused: {why}", 3)
+        fingerprint = sha(canon({"to_nick": target["nick"], "scope": scope, "type": mtype, "body": body,
+                                 "in_reply_to": parent["id"] if parent else None, "subject": a.subject or ""}))
         if a.key:
             prev = c.execute("SELECT * FROM messages WHERE from_nick=? AND idempotency_key=?",
                              (me["nick"], a.key)).fetchone()
             if prev is not None:
-                print(f"HIVE DUPLICATE id={prev['id']} state={prev['state']} (same --key already delivered; nothing re-sent)")
+                if prev["fingerprint"] != fingerprint:
+                    raise HiveError(f"hive: KEY CONFLICT: --key {a.key!r} was already used by {me['nick']} for a "
+                                    f"different message ({prev['id']}, {prev['state']}). Nothing sent; use a new key.", 9)
+                print(f"HIVE DUPLICATE id={prev['id']} state={prev['state']} (same --key and same content already "
+                      "stored; nothing re-sent)")
                 return 0
+        # rate limit: counted and reserved inside the same write transaction (no check-then-write race)
         if not _rate_ok(c, me):
             raise HiveError(f"hive: rate limit ({rate_per_min()}/min) for {me['nick']}; try later", 6)
         mid = sha(f"{me['nick']}|{a.key}")[:24] if a.key else new_id()
@@ -890,8 +898,7 @@ def cmd_send(a) -> int:
             "state_ts": t, "attempt": 0, "previous_id": None,
         }
         m["content_sha256"] = content_hash(m)
-        m["fingerprint"] = sha(canon({k: m[k] for k in ("to_nick", "scope", "type", "body", "in_reply_to")}
-                                     | {"subject": a.subject or ""}))
+        m["fingerprint"] = fingerprint
         c.execute(f"INSERT INTO messages({','.join(m)}) VALUES({','.join('?' * len(m))})", list(m.values()))
         fault("send.after_insert_before_receipt")
         add_receipt(c, m, None, "QUEUED", me, via="send")
