@@ -294,5 +294,89 @@ class Hive01LeaseAuthority(base.HiveBase):
         self.assertIn("nick=beta-2", old.ok("join", "--nick", "beta", "--project", "demo"))
 
 
+def hook(agent, event, env=None, **payload):
+    r = agent.run("hook", "claude", stdin=json.dumps({"hook_event_name": event, **payload}), env=env or {})
+    assert r["rc"] == 0, r
+    out = r["out"].strip()
+    if not out:
+        return ""
+    obj = json.loads(out)
+    return obj.get("hookSpecificOutput", {}).get("additionalContext") or obj.get("reason", "")
+
+
+class Hive02HookPipeline(base.HiveBase):
+    """HIVE-02: discovery, claim, emission and acknowledgement are separate; nothing is marked
+    announced unless it was emitted; no message is hidden behind the 5-line cap."""
+
+    def setUp(self):
+        super().setUp()
+        self.a = self.agent("alfa", ["--project", "demo"])
+        self.b = self.agent("beta")
+        j = json.loads(self.b.ok("join", "--nick", "beta", "--project", "demo", "--json", "--print-token"))
+        self.b_sid, self.b_token = j["session"], j["token"]
+
+    def announced(self):
+        return {r["msg_id"]: r["status"] for r in self.sql("SELECT msg_id, status FROM announcements")}
+
+    def test_message_just_before_stop_reaches_next_prompt(self):
+        mid = sent_id(self.a.ok("send", "beta", "x"))
+        self.assertEqual(hook(self.b, "Stop"), "")
+        self.assertEqual(self.announced(), {})  # Stop emitted nothing, so it marked nothing
+        self.assertIn(mid, hook(self.b, "UserPromptSubmit", prompt="hola"))
+        self.assertEqual(self.announced(), {mid: "emitted"})
+        self.assertEqual(hook(self.b, "PostToolUse"), "")  # once per message
+
+    def test_stop_in_block_mode_emits_then_acknowledges(self):
+        mid = sent_id(self.a.ok("send", "beta", "x"))
+        self.assertIn(mid, hook(self.b, "Stop", env={"ISYMEM_HIVE_STOP": "block"}))
+        self.assertEqual(self.announced(), {mid: "emitted"})
+
+    def test_backlog_over_five_is_counted_and_shown_later(self):
+        ids = [sent_id(self.a.ok("send", "beta", f"m{i}")) for i in range(8)]
+        first = hook(self.b, "UserPromptSubmit", prompt="x")
+        self.assertIn("8 new message(s)", first)
+        self.assertIn("and 3 more", first)
+        second = hook(self.b, "PostToolUse")
+        shown = [i for i in ids if i in first or i in second]
+        self.assertEqual(sorted(shown), sorted(ids))
+        self.assertFalse(set(ids[:5]) & {i for i in ids if i in second})  # no repeats
+
+    def test_concurrent_hooks_announce_each_message_once(self):
+        ids = [sent_id(self.a.ok("send", "beta", f"m{i}")) for i in range(12)]
+        # six hook processes at the same time, all resolving to beta through its session token
+        env = dict(self.env, ISYMEM_HIVE_SESSION=self.b_sid, ISYMEM_HIVE_TOKEN=self.b_token)
+        procs = [subprocess.Popen([sys.executable, str(ISYMEM), "hive", "hook", "claude"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True, env=env) for _ in range(6)]
+        outs = []
+        for p in procs:
+            o, _ = p.communicate(json.dumps({"hook_event_name": "PostToolUse"}), timeout=60)
+            outs.append(json.loads(o)["hookSpecificOutput"]["additionalContext"] if o.strip() else "")
+        seen = [i for o in outs for i in ids if i in o]
+        self.assertEqual(len(seen), len(set(seen)), "a message was announced twice")
+        rest = "".join(hook(self.b, "PostToolUse") for _ in range(3))
+        self.assertEqual(sorted(set(seen) | {i for i in ids if i in rest}), sorted(ids))
+
+    def test_crash_after_emit_announces_again_not_never(self):
+        mid = sent_id(self.a.ok("send", "beta", "x"))
+        r = self.b.run("hook", "claude", stdin=json.dumps({"hook_event_name": "PostToolUse"}),
+                       env={"ISYMEM_HIVE_FAULT": "hook.after_emit_before_ack"})
+        self.assertEqual(r["rc"], 137)
+        self.assertIn(mid, r["out"])
+        self.assertEqual(self.announced(), {mid: "claimed"})
+        self.assertEqual(hook(self.b, "PostToolUse"), "")  # claim still fresh
+        self.assertIn(mid, hook(self.b, "PostToolUse", env={"ISYMEM_HIVE_CLAIM_TTL": "0"}))  # at-least-once notice
+
+    def test_harness_restart_announces_pending_again(self):
+        c = self.agent("claude-1")
+        payload = {"session_id": "feedbeef99", "cwd": str(self.tmp)}
+        hook(c, "SessionStart", env={"ISYMEM_HIVE_PROJECT": "demo"}, **payload)
+        mid = sent_id(self.a.ok("send", "claude-feedbe", "antes del reinicio"))
+        c.kill()  # harness dies before any context event
+        c2 = self.agent("claude-2")
+        ctx = hook(c2, "SessionStart", env={"ISYMEM_HIVE_PROJECT": "demo"}, **payload)
+        self.assertIn("registered as 'claude-feedbe'", ctx)
+        self.assertIn(mid, ctx)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
