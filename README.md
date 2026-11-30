@@ -71,6 +71,26 @@ isymem add game-port --fail "overlay crashes on first frame"
 isymem add game-port --rule "the .exe is the artifact: native shims, no Wine"
 ```
 
+## Hive: coordinación entre agentes (`isymem hive`)
+
+Los agentes vivos se registran, se descubren por nickname y se mandan mensajes por buzones
+persistentes, sin depender de Electron, de un proveedor ni de tmux. Los mensajes son datos no
+confiables: nunca se ejecutan ni conceden permisos.
+
+```bash
+isymem hive join --nick alfa --project game-port      # registra este agente (pid + start time + lease)
+isymem hive who                                        # quién está vivo
+isymem hive send beta "¿revisas el loader?" --type request
+isymem hive inbox && isymem hive read <id>             # el receptor, en un punto seguro
+isymem hive ack <id> && isymem hive done <id>          # recibido ≠ hecho
+isymem hive listen --json                              # aviso push por socket Unix para un event loop
+isymem hive install claude                             # hooks de Claude Code (fusiona, idempotente)
+```
+
+Documentación: [arquitectura](docs/hive/ARQUITECTURA.md) · [amenazas](docs/hive/AMENAZAS.md) ·
+[capacidades y limitaciones](docs/hive/CAPACIDADES.md) · [integración y rollback](docs/hive/INTEGRACION.md) ·
+[evidencia](docs/hive/EVIDENCIA.md). Adaptador OpenCode: `adapters/opencode/isymem-hive.js`.
+
 ## Comandos
 
 | Quieres… | Comando |
