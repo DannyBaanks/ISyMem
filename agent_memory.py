@@ -124,7 +124,7 @@ All TUIs on this machine (Claude Code, AGY, Codex, Grok, OpenCode, Qwen, ISyCode
 - **Before a task:** read the card of the project you touch (`isymem <project>`) and its `--open`/`--rules` lines. No obvious project: `isymem recall "<what you are about to do>"`. Open a full memory only if a line points there.
 - **Anchors (one fact per line, greppable without the tool):** `- @todo#a1b2 #project 2026-11-17: text [[slug]]`. Kinds: fail, todo, rule, state, idea (closed: done, fixed). Raw: `ziggrep -rn '@(todo|fail)#[0-9a-f]+ #wins ' docs/agent/memory/`.
 - **Write as you go:** found a failure, a pending step, a project rule, or a new state: `isymem add <project> --fail|--todo|--rule|--state|--idea "<one line>" [--link slug]`. Finished/fixed: `isymem close <id> --note "<commit/evidence>"`.
-- **Longer memories** (`isymem save <slug> --name ... --desc "<1 line, <150 chars>" --type feedback|user|project|reference [--project P] --body/--why/--how ...`). With `--project` they live under that project's hub, not in the index. Save without being asked when {user} corrects you (feedback), states a preference (user), a verified state/trap/handoff appears (project), or a pointer to an external resource (reference). Saving an existing slug APPENDS; `--replace` rewrites (snapshotted, `isymem history`).
+- **Longer memories** (`isymem save <slug> --name ... --desc "<1 line, <150 chars>" --type feedback|user|project|reference [--project P] --body/--why/--how ...`). With `--project` they live under that project's hub, not in the index. Save without being asked when {user} corrects you (feedback), states a preference (user), a verified state/trap/handoff appears (project), or a pointer to an external resource (reference). Saving an existing slug APPENDS; `--replace` rewrites (snapshotted, `isymem history`). A memory that replaces an older one says `Supersedes [[old-slug]]` in its body: recall then ranks the new one first and flags the old one.
 - **Dated, not live:** verify a file, flag, count or SHA on disk before relying on it; fix or `isymem archive` (never deletes) what turned out wrong.
 - **Never** store secrets/tokens (save refuses them), ephemeral output, or what the repo already records. Never hand-edit the `isymem:` auto blocks. `isymem doctor` checks the bank.
 
@@ -629,7 +629,26 @@ ES_EN = {
     "inicio": "login", "sesion": "session", "suspender": "suspend", "bloqueo": "lock",
     "camara": "camera", "carga": "load", "rendimiento": "performance", "velocidad": "speed",
     "regla": "rule", "reglas": "rule", "evidencia": "evidence", "experimento": "experiment",
+    "idioma": "language", "contesto": "reply", "contestar": "reply", "responder": "reply",
+    "respondo": "reply", "espanol": "spanish", "ingles": "english", "ventana": "window",
+    "escribir": "write", "escribiendo": "write", "archivos": "files", "archivo": "file",
+    "viejos": "old", "viejo": "old", "guardar": "save", "cambios": "changes", "arbol": "tree",
+    "compartido": "shared", "cargar": "load", "lento": "slow", "despertar": "wake",
 }
+
+# Crude, language-agnostic stemming: drop a common inflection, then cut to 6 chars.
+_SUFFIXES = ("aciones", "ations", "iendo", "ando", "acion", "ation", "ments", "ment", "ings", "ing",
+             "edly", "ies", "ied", "ed", "s")
+
+
+def _stem(tok: str) -> str:
+    for suf in _SUFFIXES:
+        if tok.endswith(suf) and len(tok) - len(suf) >= 4:
+            tok = tok[: -len(suf)]
+            break
+    if tok.endswith("e") and len(tok) > 4:  # delete/deleting, create/creating, agente/agent
+        tok = tok[:-1]
+    return tok[:6]
 
 
 def _keys(text: str, *, gloss: bool = False) -> list[str]:
@@ -637,14 +656,29 @@ def _keys(text: str, *, gloss: bool = False) -> list[str]:
     for tok in re.findall(r"[a-z0-9][a-z0-9_+]*", _fold(text).replace("-", " ").replace("/", " ")):
         if len(tok) < 3 or tok in STOPWORDS or tok.isdigit() and len(tok) < 4:
             continue
-        out.append(tok[:6])  # crude stem: memory/memories, agente/agentes
+        out.append(_stem(tok))  # memory/memories, agente/agentes, delete/deleting
         if gloss and tok in ES_EN:
-            out.append(ES_EN[tok][:6])
+            out.append(_stem(ES_EN[tok]))
     return out
 
 
-def rank(mem_dir: Path, query: str) -> list[tuple[float, Memory]]:
-    bank = load_bank(mem_dir)
+SUPERSEDES_RX = re.compile(r"(?i)\bsupersedes\s+\[\[([^\]|#]+)")
+RULE_TYPES = ("feedback", "user")
+RULE_BOOST = 1.3        # recall runs before acting: the rule that governs the action matters most
+SUPERSEDED_FACTOR = 0.35
+
+
+def superseded_map(bank: list[Memory]) -> dict[str, str]:
+    """old slug -> newer slug, from an explicit `Supersedes [[old]]` in the newer memory's body."""
+    out: dict[str, str] = {}
+    for m in bank:
+        for old in SUPERSEDES_RX.findall(m.body):
+            out[normalize_slug(old)] = m.slug
+    return out
+
+
+def rank(mem_dir: Path, query: str, bank: list[Memory] | None = None) -> list[tuple[float, Memory]]:
+    bank = load_bank(mem_dir) if bank is None else bank
     qkeys = set(_keys(query, gloss=True))
     if not qkeys or not bank:
         return []
@@ -657,6 +691,7 @@ def rank(mem_dir: Path, query: str) -> list[tuple[float, Memory]]:
         docs.append((m, head, body))
     n = len(docs)
     df = {k: sum(1 for _, h, b in docs if k in h or k in b) for k in qkeys}
+    old_to_new = superseded_map(bank)
     scored = []
     for m, head, body in docs:
         score = 0.0
@@ -676,25 +711,97 @@ def rank(mem_dir: Path, query: str) -> list[tuple[float, Memory]]:
         if score > 0:
             # Prefer memories that cover more of the query, not one word many times.
             score *= 1 + matched / len(qkeys)
-            scored.append((round(score, 2), m))
+            if m.mtype in RULE_TYPES:
+                score *= RULE_BOOST
+            scored.append((score, m))
+    # A newer memory that supersedes an older one answers the queries the old one matched,
+    # even when it uses other words; the old one stays visible but demoted.
+    by_slug = {m.slug: m for m in bank}
+    raw = {m.slug: sc for sc, m in scored}
+    for old, new in old_to_new.items():
+        if old in raw and new in by_slug and raw.get(new, 0) < raw[old]:
+            if new not in raw:
+                scored.append((raw[old], by_slug[new]))
+            else:
+                scored = [(raw[old], m) if m.slug == new else (sc, m) for sc, m in scored]
+    scored = [(round(sc * (SUPERSEDED_FACTOR if m.slug in old_to_new else 1), 2), m) for sc, m in scored]
     scored.sort(key=lambda x: (-x[0], x[1].slug))
     # Drop the long tail of one-generic-word matches.
     floor = scored[0][0] * 0.2 if scored else 0
     return [s for s in scored if s[0] >= floor]
 
 
+RECALL_LINE_KINDS = ("fail", "todo", "rule", "state", "idea")  # open facts only; done/fixed are history
+RECALL_MAX_LINES = 4
+DUP_JACCARD = 0.4
+
+
+def rank_anchor_lines(bank: list[Memory], query: str) -> list[tuple[float, str]]:
+    """Open anchor lines (one fact each) that match the query, so recall can show the fact itself
+    instead of only the name of the hub that holds it."""
+    qkeys = set(_keys(query, gloss=True))
+    if not qkeys:
+        return []
+    lines = []
+    for m in bank:
+        for line in m.body.splitlines():
+            am = ANCHOR_RX.match(line)
+            if am and am["kind"] in RECALL_LINE_KINDS:
+                lines.append((am, set(_keys(am["text"]))))
+    if not lines:
+        return []
+    n = len(lines)
+    df = {k: sum(1 for _, ks in lines if k in ks) for k in qkeys}
+    out = []
+    for am, ks in lines:
+        hits = [k for k in qkeys if k in ks]
+        if len(hits) < min(2, len(qkeys)):
+            continue
+        score = sum(math.log((n + 1) / (df[k] + 0.5)) for k in hits) * (1 + len(hits) / len(qkeys))
+        text = re.sub(r"\s*\[\[[^\]]+\]\]", "", am["text"]).strip()
+        out.append((round(score, 2), f"@{am['kind']}#{am['id']} #{am['project']}: {text[:140]}"))
+    out.sort(key=lambda x: -x[0])
+    floor = out[0][0] * 0.5 if out else 0
+    return [o for o in out if o[0] >= floor][:RECALL_MAX_LINES]
+
+
+def _near_dup(a: Memory, b: Memory) -> bool:
+    if a.project != b.project:
+        return False
+    ka, kb = set(_keys(a.description)), set(_keys(b.description))
+    return bool(ka and kb) and len(ka & kb) / len(ka | kb) >= DUP_JACCARD
+
+
 def cmd_recall(args: argparse.Namespace) -> int:
     mem_dir = ensure_links()
     query = " ".join(args.query)
-    hits = rank(mem_dir, query)[: args.limit]
-    if not hits:
+    bank = load_bank(mem_dir)
+    hits = rank(mem_dir, query, bank)[: args.limit]
+    lines = rank_anchor_lines(bank, query)
+    if not hits and not lines:
         print(f"RECALL: ninguna memoria aplica a {query!r} (si aprendes algo durable, `isymem save`).")
         return 1
+    old_to_new = superseded_map(bank)
     print(f"RECALL {query!r} — lee las que apliquen ANTES de actuar (`isymem show <slug>`):")
+    shown: list[tuple[Memory, list[str]]] = []
     for score, m in hits:
-        print(f"  {score:6.2f}  {m.slug:<36} [{m.mtype}, {m.project}, {m.age_days()}d]  {m.description[:150]}")
+        twin = next((s for s in shown if _near_dup(s[0], m)), None)
+        if twin is not None:
+            twin[1].append(m.slug)
+            continue
+        shown.append((m, []))
+    scores = {m.slug: sc for sc, m in hits}
+    for m, dups in shown:
+        tag = f"  [SUPERSEDED by {old_to_new[m.slug]}]" if m.slug in old_to_new else ""
+        dup = f"  (≈ {', '.join(dups)}: casi duplicado, consolidar)" if dups else ""
+        print(f"  {scores[m.slug]:6.2f}  {m.slug:<36} [{m.mtype}, {m.project}, {m.age_days()}d]  "
+              f"{m.description[:150]}{tag}{dup}")
+    if lines:
+        print("  líneas (L2, hechos abiertos):")
+        for _, text in lines:
+            print(f"    {text}")
     if args.show:
-        for _, m in hits:
+        for m, _ in shown:
             print(f"\n==================== {m.slug} ====================")
             print(m.text.rstrip())
     return 0
