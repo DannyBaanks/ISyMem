@@ -774,7 +774,7 @@ def cmd_send(a) -> int:
         "protocol": PROTOCOL, "id": mid, "idempotency_key": a.key or None,
         "from": {"session": me["session_id"], "nick": me["nick"], "harness": me.get("harness")},
         "to": {"session": target["session_id"], "nick": target["nick"]},
-        "scope": scope, "created_at": iso(t), "type": mtype, "subject": subject, "body": body,
+        "scope": scope, "created_at": iso(t), "created_ts": t, "type": mtype, "subject": subject, "body": body,
         "correlation_id": (parent or {}).get("correlation_id") or mid,
         "in_reply_to": parent["id"] if parent else None, "hops": hops,
         "ttl_s": ttl, "expires_at": t + ttl, "requires_reply": mtype in REPLY_OBLIGATING,
@@ -1128,6 +1128,7 @@ def cmd_listen(a) -> int:
     deadline = now() + a.timeout if a.timeout else None
 
     def emit(obj):
+        obj.setdefault("ts", now())
         sys.stdout.write((json.dumps(obj) if a.json else
                           f"HIVE MAIL id={obj.get('id')} from={obj.get('from')} type={obj.get('type')} "
                           f"subject={obj.get('subject')}") + "\n")
