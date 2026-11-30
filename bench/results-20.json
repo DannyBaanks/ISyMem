@@ -1,39 +1,128 @@
 {
- "date": "2026-11-30T11:25:23Z",
+ "date": "2026-11-30T12:57:01Z",
  "python": "3.13.18",
  "kernel": "6.18.44-fc-v880",
- "agents": 20,
- "per_agent": 10,
- "messages_planned": 200,
- "messages_sent_ok": 200,
- "messages_stored": 200,
- "send_errors": 0,
- "lost": 0,
- "notified_events": 200,
- "unnotified": 0,
- "unnecessary_wakes": 0,
- "join_total_s": 2.651,
- "send_cli_latency_ms": {
-  "p50": 560.9,
-  "p95": 759.2,
-  "max": 891.9
+ "cpus": 4,
+ "gates": {
+  "persistence": true,
+  "notification": true,
+  "processing": true,
+  "scenarios": true,
+  "listener_exit": true
  },
- "notify_latency_ms": {
-  "p50": 39.87,
-  "p95": 74.05,
-  "max": 122.66
+ "main": {
+  "agents": 20,
+  "per_agent": 10,
+  "messages_planned": 200,
+  "persistence": {
+   "sent_ok": 200,
+   "stored": 200,
+   "send_errors": 0,
+   "lost": 0,
+   "unexpected_rows": 0
+  },
+  "notification": {
+   "notified": 200,
+   "unnotified": 0,
+   "duplicate_events": 0,
+   "events_for_wrong_or_missing_message": 0,
+   "listener_duplicates_ignored": 0,
+   "latency_ms": {
+    "p50": 11.5,
+    "p95": 123.4,
+    "max": 959.1
+   }
+  },
+  "processing": {
+   "completed": 200,
+   "errors": 0,
+   "completed_twice": 0,
+   "max_attempt": 1,
+   "ack_done_latency_ms": {
+    "p50": 637.1,
+    "p95": 858.0,
+    "max": 2090.0
+   }
+  },
+  "join_total_s": 1.875,
+  "send_cli_latency_ms": {
+   "p50": 312.0,
+   "p95": 551.5,
+   "max": 1291.4
+  },
+  "throughput_msgs_per_s": 52.7,
+  "send_wall_s": 3.797,
+  "listener_rss_kb": {
+   "mean": 24560,
+   "max": 24684
+  },
+  "listener_pss_kb": {
+   "mean": 13409,
+   "max": 13471
+  },
+  "listener_idle_cpu_pct": {
+   "mean": 0.0,
+   "max": 0.0
+  },
+  "listener_idle_os_wakeups": {
+   "seconds": 10,
+   "voluntary_ctxt_switches_mean": 0,
+   "voluntary_ctxt_switches_max": 0,
+   "note": "voluntary context switches of each listener during the idle window; outside it the listener also wakes for select timeouts (30 s) and lease renewal (lease/3)"
+  },
+  "listener_loop_wakeups_total": 213,
+  "listener_lease_renewals_total": 0,
+  "listener_exit_on_owner_death": true
  },
- "throughput_msgs_per_s": 34.7,
- "send_wall_s": 5.76,
- "listener_rss_kb": {
-  "mean": 22509,
-  "max": 22548
+ "scenarios": {
+  "single_identity_concurrency": {
+   "concurrent_sends": 30,
+   "ok": 30,
+   "unique_ids": 30,
+   "stored": 30,
+   "pass": true
+  },
+  "backlog_over_five": {
+   "pending": 12,
+   "backlog_event_count": 12,
+   "marked_available": 12,
+   "pass": true
+  },
+  "kill_during_transitions": {
+   "messages": 20,
+   "processes_killed": 32,
+   "verify_after_kills": 0,
+   "completed": 20,
+   "completed_twice": 0,
+   "pass": true
+  },
+  "revocation_during_traffic": {
+   "sends": 40,
+   "accepted": 5,
+   "accepted_and_stored": 5,
+   "refused_after_revoke": 34,
+   "accepted_after_revoke": 0,
+   "listener_stopped": true,
+   "stop_reason": "session revoked",
+   "pass": true
+  },
+  "expired_not_notified": {
+   "expired_state": "EXPIRED",
+   "backlog_count": 1,
+   "expired_mentioned": false,
+   "pass": true
+  },
+  "long_session": {
+   "seconds": 20.0,
+   "lease_s": 5,
+   "lease_periods": 4.0,
+   "sends": 8,
+   "send_failures": 0,
+   "still_alive": true,
+   "vcsw": 100,
+   "cpu_s": 0.01,
+   "pass": true
+  }
  },
- "listener_idle_cpu_pct": {
-  "mean": 0.0,
-  "max": 0.0
- },
- "listener_pidfd_exit": true,
- "hive_disk_bytes": 357227,
  "verify_rc": 0
 }

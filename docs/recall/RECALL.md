@@ -58,3 +58,16 @@ evaluador contra tu banco con 20–30 consultas reales tuyas y decidir con esos 
 
 Contradicciones sin `Supersedes` (dos notas actuales que dicen cosas distintas) no se detectan
 solas; `isymem doctor` tampoco las ve todavía.
+
+## V1.1 (RECALL-01)
+
+- `Supersedes [[x]]` se resuelve como grafo: cadenas transitivas (la nota vieja apunta a la cabeza
+  actual), ciclos sin degradación y con aviso, dos reemplazos de la misma nota marcados como conflicto,
+  referencias a notas inexistentes ignoradas y reportadas por `doctor`.
+- El plegado de casi-duplicados solo aplica a hechos simples. Reglas (`feedback`/`user`), notas con una
+  obligación o con una línea `@rule`, y notas unidas por Supersedes se muestran siempre; si se parecen
+  a otra, se marcan "casi duplicado; contiene una regla u obligación, no se pliega".
+- Banco sintético: mismas métricas que V1 salvo `dup_in_top3` 0 → 1, a propósito (`bench/recall-v11.json`,
+  `bench/recall-holdout-v11.json`).
+- Banco real: `bench/recall_real_bank.sh <banco> <consultas.json>` compara V1 (`4ab7273`) con V1.1 en
+  solo lectura. No se ejecutó: el banco no es accesible desde aquí.

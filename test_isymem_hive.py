@@ -79,7 +79,9 @@ def wait_for(pred, timeout=10.0, step=0.05):
     return pred()
 
 
-class HiveTest(unittest.TestCase):
+class HiveBase(unittest.TestCase):
+    """Fixtures only (no tests): a private hive dir, helpers to start simulated harnesses."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="hive-test-"))
         self.env = dict(os.environ, ISYMEM_HIVE_DIR=str(self.tmp / "hive"), ISYMEM_STATE_DIR=str(self.tmp / "state"),
@@ -101,9 +103,21 @@ class HiveTest(unittest.TestCase):
             a.ok("join", "--nick", name, *join)
         return a
 
+    def sql(self, query: str, args=()) -> list:
+        """Direct access to the store, for forging/tampering scenarios only."""
+        import sqlite3
+        con = sqlite3.connect(self.tmp / "hive" / "hive.db", isolation_level=None)
+        con.row_factory = sqlite3.Row
+        try:
+            return [dict(r) for r in con.execute(query, args)]
+        finally:
+            con.close()
+
     def who(self, a: Agent, *extra) -> list[dict]:
         return json.loads(a.ok("who", "--json", *extra))
 
+
+class HiveTest(HiveBase):
     # 1, 2
     def test_01_02_register_and_discover(self):
         a = self.agent("alfa", ["--project", "demo"])
@@ -222,13 +236,12 @@ class HiveTest(unittest.TestCase):
         a = self.agent("alfa", ["--project", "demo"])
         os.environ["ISYMEM_HIVE_DIR"] = self.env["ISYMEM_HIVE_DIR"]
         try:
-            sess = [p for p in (self.tmp / "hive" / "sessions").glob("*.json")][0]
-            rec = json.loads(sess.read_text())
+            rec = self.sql("SELECT * FROM sessions")[0]
             # A session record whose pid now belongs to a DIFFERENT process (same number, other start time)
             imp = self.agent("impostor")
-            forged = dict(rec, session_id="f" * 32, nick="victim", pid=imp.p.pid,
-                          proc=dict(rec["proc"], pid=imp.p.pid, starttime="1"))
-            (sess.parent / ("f" * 32 + ".json")).write_text(json.dumps(forged))
+            forged = dict(rec, session_id="f" * 32, nick="victim", pid=imp.p.pid, starttime="1")
+            cols = ",".join(forged)
+            self.sql(f"INSERT INTO sessions({cols}) VALUES({','.join('?' * len(forged))})", list(forged.values()))
             self.assertEqual(hv.liveness(forged), "dead")
             r = imp.run("status")
             self.assertEqual(r["rc"], 4)  # the reused pid does not resolve to the old session
@@ -312,7 +325,7 @@ class HiveTest(unittest.TestCase):
         r = a.run("send", "gamma", "x")
         self.assertEqual(r["rc"], 3)
         self.assertIn("policy", r["err"])
-        self.assertEqual(list((self.tmp / "hive" / "mailboxes").glob("*/msgs/*.json")), [])
+        self.assertEqual(self.sql("SELECT COUNT(*) n FROM messages")[0]["n"], 0)
 
     # 14
     def test_14_malicious_messages_stay_data(self):
@@ -410,25 +423,29 @@ class HiveTest(unittest.TestCase):
         r = subprocess.run([sys.executable, str(ISYMEM), "recall", "x rule"], env=self.env, capture_output=True, text=True)
         self.assertIn("x-rule", r.stdout)
 
-    # recovery + tamper detection
-    def test_gc_recovers_interrupted_send_and_verify_detects_tamper(self):
+    # tamper / corruption detection
+    def test_verify_detects_tamper(self):
         a = self.agent("alfa", ["--project", "demo"])
         b = self.agent("beta", ["--project", "demo"])
         mid = sent_id(a.ok("send", "beta", "ok"))
-        sid = json.loads(b.ok("status", "--json"))["session"]
-        mb = self.tmp / "hive" / "mailboxes" / sid
-        # simulate a crash between publishing the message and writing its receipt
-        orphan = json.loads((mb / "msgs" / f"{mid}.json").read_text())
-        orphan["id"] = "ab" * 12
-        (mb / "msgs" / f"{orphan['id']}.json").write_text(json.dumps(orphan))
-        self.assertEqual(b.run("verify")["rc"], 1)
-        self.assertIn("recovered=1", b.ok("gc"))
+        b.ok("ack", mid)
         self.assertEqual(b.run("verify")["rc"], 0)
-        lines = (mb / "receipts.jsonl").read_text().splitlines()
-        rec = json.loads(lines[0])
-        rec["by"] = "mallory"
-        (mb / "receipts.jsonl").write_text("\n".join([json.dumps(rec)] + lines[1:]) + "\n")
-        self.assertEqual(b.run("verify")["rc"], 1)
+        # body edited after send: content hash no longer matches
+        self.sql("UPDATE messages SET body='otra cosa' WHERE id=?", (mid,))
+        r = b.run("verify")
+        self.assertEqual(r["rc"], 1)
+        self.assertIn("content does not match", r["out"])
+        self.sql("UPDATE messages SET body='ok' WHERE id=?", (mid,))
+        self.assertEqual(b.run("verify")["rc"], 0)
+        # state edited without a receipt
+        self.sql("UPDATE messages SET state='COMPLETED' WHERE id=?", (mid,))
+        self.assertIn("!= last receipt", b.run("verify")["out"])
+        self.sql("UPDATE messages SET state='ACKNOWLEDGED' WHERE id=?", (mid,))
+        # receipt history edited
+        self.sql("UPDATE receipts SET by_nick='mallory' WHERE seq=1")
+        r = b.run("verify")
+        self.assertEqual(r["rc"], 1)
+        self.assertIn("hash mismatch", r["out"])
 
     def test_rate_and_size_limits(self):
         a = self.agent("alfa", ["--project", "demo"], ISYMEM_HIVE_RATE="3")

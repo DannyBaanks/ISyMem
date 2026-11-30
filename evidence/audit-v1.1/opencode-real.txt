@@ -1,0 +1,29 @@
+# Real OpenCode (1.19.6) + ISyMem Hive V1.1, 2026-11-30T12:59:36Z
+
+HIVE JOIN nick=alfa session=78a1630fabb56bc0126f91bad933373e pid=11983 harness=alfa scopes=demo lease=900s
+
+HIVE WHO (2)
+  alfa                 alive  active    alfa       project=demo scopes=demo receive=inbox
+  oc-beta              alive  active    opencode   project=demo scopes=demo receive=inbox
+
+HIVE SENT id=18ecd41f1ee155eea7c0833b to=oc-beta type=request state=QUEUED notify=socket:ok
+
+  #1     2026-11-30T12:59:41Z None         -> QUEUED       by=alfa via=send hash=ba12c4ceb137
+  #2     2026-11-30T12:59:41Z QUEUED       -> AVAILABLE    by=oc-beta via=socket hash=6a4843f6cecd
+
+after 20s (lease 6s): oc-beta liveness=alive; send rc=0 HIVE SENT id=18ecd4240ec81ac7f7868b8c to=oc-beta type=message state=QUEUED notify=socket:ok
+
+  PID  PPID COMMAND
+11982 11963 python3 /tmp/hive-oc-jfsmrkwi/bin/isymem hive listen --json
+
+kill -9 opencode pid=11963
+
+listener exited after 0.040s
+
+HIVE WHO (2)
+  alfa                 alive  active    alfa       project=demo scopes=demo receive=inbox
+  oc-beta              dead   active    opencode   project=demo scopes=demo receive=inbox
+
+send to dead oc-beta: rc=3 hive: no live registered agent 'oc-beta' (see `isymem hive who`). Unregistered recipients are refused.
+
+HIVE VERIFY receipts=4 problems=0

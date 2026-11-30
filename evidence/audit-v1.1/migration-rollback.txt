@@ -1,0 +1,10 @@
+V1 state: ['.registry.lock', 'VERSION', 'log.jsonl', 'mailboxes', 'sent', 'sessions', 'sock'] messages ['18ecd41231ac14c9fd31b2ae', '18ecd41235b4d5fce5e807d0', '18ecd4123ad988f77598418b']
+V1.1 who --all after migration:
+HIVE WHO (2)
+  alfa                 alive  active    alfa       project=demo scopes=demo receive=inbox
+  beta                 alive  active    beta       project=demo scopes=demo receive=inbox
+V1.1 dir: ['.registry.lock', 'VERSION', 'archive', 'hive.db', 'log.jsonl', 'sock'] archive: ['v1-20261130125846-11765']
+V1.1 verify: HIVE VERIFY receipts=3 problems=0
+V1.1 rows: [('18ecd41231ac14c9fd31b2ae', 'ACKNOWLEDGED', 'body'), ('18ecd41235b4d5fce5e807d0', 'QUEUED', 'body'), ('18ecd4123ad988f77598418b', 'QUEUED', 'body')]
+V1 after rollback, beta inbox: [('18ecd41231ac14c9fd31b2ae', 'ACKNOWLEDGED'), ('18ecd41235b4d5fce5e807d0', 'QUEUED'), ('18ecd4123ad988f77598418b', 'QUEUED')]
+V1 verify after rollback: HIVE VERIFY receipts=6 problems=0

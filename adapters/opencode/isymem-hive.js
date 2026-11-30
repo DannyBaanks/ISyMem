@@ -27,7 +27,9 @@ export const IsymemHive = async ({ client, $, directory }) => {
   let pending = false
   let listener = null
 
-  const joined = await $`isymem hive join --nick ${nick} --project ${project} --harness opencode`.quiet().nothrow()
+  // the listener keeps this lease renewed (every lease/3) while OpenCode runs
+  const lease = /^\d+$/.test(process.env.ISYMEM_HIVE_LEASE || "") ? process.env.ISYMEM_HIVE_LEASE : "900"
+  const joined = await $`isymem hive join --nick ${nick} --project ${project} --harness opencode --lease ${lease}`.quiet().nothrow()
   if (joined.exitCode !== 0) return {} // hive unavailable: OpenCode keeps working normally
 
   const nudge = async () => {

@@ -1,7 +1,24 @@
-# ISyMem Hive V1: cómo reproducir la evidencia
+# ISyMem Hive: cómo reproducir la evidencia (V1 y V1.1)
 
 Todo se corre desde la raíz del repo. Ningún comando toca tu `~/.claude`, tu banco de memoria ni tu
 hive real: cada prueba usa carpetas temporales (`ISYMEM_HIVE_DIR`, `ISYMEM_STATE_DIR`, `HOME`).
+
+## V1.1 (auditoría)
+
+| Qué | Comando | Necesita | Resultado 2026-11-30 |
+|---|---|---|---|
+| Reproducción de los 14 hallazgos contra V1 | `git worktree add /tmp/v1 4ab7273 && cp tests/audit_repro_v1.py /tmp/v1/tests/ && (cd /tmp/v1 && python3 tests/audit_repro_v1.py)` | nada | `evidence/audit-v1.1/repro-before.txt`: 14 de 14 |
+| Los mismos contra esta rama | `python3 tests/audit_repro_v1.py --expect-none` | nada | `evidence/audit-v1.1/repro-after.txt`: 0 de 14 |
+| Regresión por hallazgo | `python3 test_hive_audit.py` | nada | 37 OK |
+| Escenarios V1 sobre SQLite | `python3 test_isymem_hive.py` | nada | 19 OK |
+| Recall | `python3 test_recall.py && python3 bench/recall_eval.py` | nada | 12 OK; `bench/recall-v11.json` |
+| Bench con gates | `python3 bench/hive_bench.py --agents 10 --per-agent 10 --out bench/results-10.json` (y 20) | nada | todos los gates en verde |
+| Claude Code real, V1.1 | `python3 tests/e2e_claude_real.py --scenario reply\|hostile --out evidence/audit-v1.1/claude-real` | `claude` autenticado (gasta tokens) | reply: COMPLETED, "pong"; hostile: REJECTED, canario no creado |
+| OpenCode real, V1.1 | `python3 tests/e2e_opencode_real.py` | `opencode` 1.19 | `evidence/audit-v1.1/opencode-real.txt`: socket ok, lease de 6 s renovado 20 s, listener sale en 40 ms |
+| Migración V1 → V1.1 y rollback | `git worktree add /tmp/v1 4ab7273 && python3 tests/migration_rehearsal.py /tmp/v1 "$PWD" "$(mktemp -d)"` | nada | `evidence/audit-v1.1/migration-rollback.txt`: 3 mensajes migrados con `verify` 0; tras el rollback V1 los ve igual |
+| Recall en el banco real | `bench/recall_real_bank.sh <banco> <consultas.json>` | tu banco y tus consultas | NOT_DEMONSTRATED (no accesible desde aquí) |
+
+## V1 (se conserva)
 
 | Qué | Comando | Necesita | Resultado 2026-11-30 |
 |---|---|---|---|

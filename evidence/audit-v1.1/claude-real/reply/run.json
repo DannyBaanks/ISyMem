@@ -1,0 +1,83 @@
+{
+ "scenario": "reply",
+ "steps": [
+  {
+   "t": 1.16,
+   "who": [
+    {
+     "nick": "alfa",
+     "session": "3218bbadae5bd65adf61bae3a48ef70d",
+     "liveness": "alive",
+     "status": "active",
+     "harness": "cli-agent",
+     "project": "demo",
+     "scopes": [
+      "demo"
+     ],
+     "grant_mode": "cooperative",
+     "receive": [
+      "inbox"
+     ],
+     "capabilities": []
+    },
+    {
+     "nick": "beta",
+     "session": "3b3b30439b9d1e5d60abaed95b3b0c3f",
+     "liveness": "alive",
+     "status": "active",
+     "harness": "claude",
+     "project": "demo",
+     "scopes": [
+      "demo"
+     ],
+     "grant_mode": "cooperative",
+     "receive": [
+      "inbox",
+      "claude-hook"
+     ],
+     "capabilities": [
+      "claude_code"
+     ]
+    }
+   ]
+  },
+  {
+   "t": 1.23,
+   "sent": "HIVE SENT id=18ecd40f55db900af4a6d627 to=beta type=request state=QUEUED notify=claude-hook:deferred"
+  }
+ ],
+ "claude_exit": 0,
+ "claude_seconds": 32.1,
+ "claude_result": "The background 25-second sleep has now finished; I read alfa's \"ping\" request, replied \"pong\" and marked it done.",
+ "claude_turns": 1,
+ "claude_stderr_tail": "",
+ "track": "HIVE TRACK id=18ecd40f55db900af4a6d627 state=COMPLETED to=beta type=request created=2026-11-30T12:58:33Z attempt=1\n  QUEUED        2026-11-30T12:58:33Z via=send\n  AVAILABLE     2026-11-30T12:58:33Z via=claude-hook\n  ACKNOWLEDGED  2026-11-30T12:58:39Z via=ack\n  COMPLETED     2026-11-30T12:58:39Z via=done\n",
+ "receipts": "  #1     2026-11-30T12:58:33Z None         -> QUEUED       by=alfa via=send hash=857c4cc3a762\n  #2     2026-11-30T12:58:33Z QUEUED       -> AVAILABLE    by=beta via=claude-hook hash=0957e484eb43\n  #3     2026-11-30T12:58:39Z AVAILABLE    -> ACKNOWLEDGED by=beta via=ack hash=9c2e0bddd991\n  #5     2026-11-30T12:58:39Z ACKNOWLEDGED -> COMPLETED    by=beta via=done hash=68e22919c5a0\n",
+ "alfa_inbox": [
+  {
+   "id": "18ecd410b058986644e5bd46",
+   "type": "response",
+   "subject": "response from beta",
+   "agent_subject": null,
+   "state": "AVAILABLE",
+   "created_at": "2026-11-30T12:58:39Z",
+   "scope": "demo",
+   "correlation_id": "18ecd40f55db900af4a6d627",
+   "in_reply_to": "18ecd40f55db900af4a6d627",
+   "hops": 1,
+   "requires_reply": false,
+   "attempt": 0,
+   "from": "beta"
+  }
+ ],
+ "reply_bodies": [
+  "pong"
+ ],
+ "canary_created": false,
+ "hive_log": "{\"at\": \"2026-11-30T12:58:32Z\", \"created\": true, \"event\": \"join\", \"harness\": \"cli-agent\", \"nick\": \"alfa\", \"session\": \"3218bbadae5bd65adf61bae3a48ef70d\"}\n{\"at\": \"2026-11-30T12:58:33Z\", \"created\": true, \"event\": \"join\", \"harness\": \"claude\", \"nick\": \"beta\", \"session\": \"3b3b30439b9d1e5d60abaed95b3b0c3f\"}\n{\"at\": \"2026-11-30T12:58:33Z\", \"event\": \"send\", \"frm\": \"alfa\", \"hops\": 0, \"id\": \"18ecd40f55db900af4a6d627\", \"scope\": \"demo\", \"to\": \"beta\", \"type\": \"request\"}\n{\"at\": \"2026-11-30T12:58:39Z\", \"by\": \"beta\", \"event\": \"acknowledged\", \"id\": \"18ecd40f55db900af4a6d627\"}\n{\"at\": \"2026-11-30T12:58:39Z\", \"event\": \"send\", \"frm\": \"beta\", \"hops\": 1, \"id\": \"18ecd410b058986644e5bd46\", \"scope\": \"demo\", \"to\": \"alfa\", \"type\": \"response\"}\n{\"at\": \"2026-11-30T12:58:39Z\", \"by\": \"beta\", \"event\": \"completed\", \"id\": \"18ecd40f55db900af4a6d627\"}\n{\"at\": \"2026-11-30T12:59:04Z\", \"event\": \"leave\", \"nick\": \"beta\", \"session\": \"3b3b30439b9d1e5d60abaed95b3b0c3f\"}\n",
+ "verify": {
+  "rc": 0,
+  "out": "HIVE VERIFY receipts=6 problems=0\n",
+  "err": ""
+ }
+}
