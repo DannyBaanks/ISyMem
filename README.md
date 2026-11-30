@@ -89,7 +89,7 @@ isymem hive install claude                             # hooks de Claude Code (f
 
 Documentación: [arquitectura](docs/hive/ARQUITECTURA.md) · [amenazas](docs/hive/AMENAZAS.md) ·
 [capacidades y limitaciones](docs/hive/CAPACIDADES.md) · [integración y rollback](docs/hive/INTEGRACION.md) ·
-[evidencia](docs/hive/EVIDENCIA.md). Adaptador OpenCode: `adapters/opencode/isymem-hive.js`.
+[evidencia](docs/hive/EVIDENCIA.md). Adaptadores OpenCode: `adapters/opencode/isymem-hive.js` (plugin API v1) y `adapters/opencode/isymem-hive-v2.ts` (OpenCode/OpenISy 2.x: `{ id, setup }`, se copia a `config/plugins/`).
 
 ## Comandos
 
