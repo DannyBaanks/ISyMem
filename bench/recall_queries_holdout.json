@@ -1,0 +1,12 @@
+[
+ {"q": "pkill the language server process", "kind": "rule", "expect": ["no-kill-derived-pids"]},
+ {"q": "subir la rama a main sin preguntar", "kind": "rule", "expect": ["no-push-main-without-ok"]},
+ {"q": "limpiar y eliminar carpetas de evidencia antigua", "kind": "rule", "expect": ["zero-deletion-budget"]},
+ {"q": "achievements are not unlocking through steam", "kind": "fail", "expect": ["steam-bridge-state", "hub-game-port"], "anchor": "achievement/stat round trip"},
+ {"q": "CUDA out of memory with long context", "kind": "general", "expect": ["hub-isyinfer", "isyinfer-kv-cache"]},
+ {"q": "two agents got the same sequence number", "kind": "fail", "expect": ["hub-bridge"], "anchor": "same seq"},
+ {"q": "pulseaudio buffer size for game sound", "kind": "current", "expect": ["audio-latency-state"], "avoid": ["audio-latency-2026-09"]},
+ {"q": "drive mirror LOCALAPPDATA path", "kind": "current", "expect": ["drive-mirror-state-linux", "hub-drive-mirror"], "avoid": ["drive-mirror-state-windows"]},
+ {"q": "type check zig code before building", "kind": "rule", "expect": ["hub-zls"], "anchor": "read LSP diagnostics"},
+ {"q": "copiar el token del lease en el chat", "kind": "rule", "expect": ["never-print-lease-token"]}
+]

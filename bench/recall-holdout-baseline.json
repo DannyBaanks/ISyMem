@@ -1,0 +1,123 @@
+{
+ "label": "holdout baseline",
+ "bank": "fixture",
+ "queries": 10,
+ "hit@1": 0.5,
+ "hit@3": 0.8,
+ "mrr": 0.633,
+ "rule_recall@3": 0.6,
+ "fail_line_shown": 0.333,
+ "current_first": 0.0,
+ "obsolete_flagged": 0.0,
+ "dup_in_top3": null,
+ "dup_flagged": null,
+ "tokens_mean": 136.3,
+ "latency_ms": {
+  "mean": 3.05,
+  "p95": 3.19
+ },
+ "per_query": [
+  {
+   "q": "pkill the language server process",
+   "kind": "rule",
+   "top3": [
+    "hub-zls"
+   ],
+   "best_rank": null
+  },
+  {
+   "q": "subir la rama a main sin preguntar",
+   "kind": "rule",
+   "top3": [
+    "no-push-main-without-ok"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "limpiar y eliminar carpetas de evidencia antigua",
+   "kind": "rule",
+   "top3": [
+    "note-misc-00",
+    "note-misc-01",
+    "note-misc-02"
+   ],
+   "best_rank": null
+  },
+  {
+   "q": "achievements are not unlocking through steam",
+   "kind": "fail",
+   "top3": [
+    "steam-bridge-state",
+    "hub-game-port",
+    "bridge-wake-inbox"
+   ],
+   "best_rank": 1,
+   "fail_line_shown": false
+  },
+  {
+   "q": "CUDA out of memory with long context",
+   "kind": "general",
+   "top3": [
+    "hub-isyinfer",
+    "malbolge-crazy-op",
+    "no-kill-derived-pids"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "two agents got the same sequence number",
+   "kind": "fail",
+   "top3": [
+    "isyinfer-bench-numbers",
+    "hub-bridge"
+   ],
+   "best_rank": 2,
+   "fail_line_shown": true
+  },
+  {
+   "q": "pulseaudio buffer size for game sound",
+   "kind": "current",
+   "top3": [
+    "audio-latency-2026-09",
+    "hub-game-port",
+    "audio-latency-state"
+   ],
+   "best_rank": 3,
+   "current_first": false,
+   "obsolete_flagged": false
+  },
+  {
+   "q": "drive mirror LOCALAPPDATA path",
+   "kind": "current",
+   "top3": [
+    "drive-mirror-state-windows",
+    "hub-drive-mirror",
+    "drive-mirror-state-linux"
+   ],
+   "best_rank": 2,
+   "current_first": false,
+   "obsolete_flagged": false
+  },
+  {
+   "q": "type check zig code before building",
+   "kind": "rule",
+   "top3": [
+    "hub-zls",
+    "spanish-replies",
+    "no-kill-derived-pids"
+   ],
+   "best_rank": 1,
+   "fail_line_shown": false
+  },
+  {
+   "q": "copiar el token del lease en el chat",
+   "kind": "rule",
+   "top3": [
+    "never-print-lease-token",
+    "hub-bridge",
+    "isyinfer-kv-cache"
+   ],
+   "best_rank": 1
+  }
+ ]
+}
