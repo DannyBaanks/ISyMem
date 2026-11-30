@@ -283,8 +283,10 @@ def boot_id() -> str:
 def proc_starttime(pid: int) -> str | None:
     """Kernel start time of `pid` (clock ticks since boot on Linux; lstart elsewhere). None = gone."""
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        return stat.rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[0] in ("Z", "X"):  # exited, not yet reaped: dead for our purposes
+            return None
+        return fields[19]
     except FileNotFoundError:
         return None
     except (OSError, IndexError):
