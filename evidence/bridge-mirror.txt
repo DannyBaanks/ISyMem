@@ -1,0 +1,10 @@
+HIVE JOIN nick=alfa session=d07c2e734454b8d706c854dabba64558 pid=2219 harness=cli-a scopes=demo lease=900s
+
+HIVE JOIN nick=beta session=3163a9b1750e50fc474313d95978cfbb pid=2220 harness=cli-b scopes=demo lease=900s
+
+HIVE SENT id=18eccf1a0e6d65873eb7d88d to=beta type=request state=QUEUED notify=bridge:mirrored
+
+
+--- chat.jsonl written by the bridge's own handshake.py (copy of ISyCo bridge_core/capabilities/cap.agent_bridge/handshake.py, sha256 2c489278f806bff2…, run in a temp root, 2026-11-30):
+{"protocol": "bridge.agents/1", "seq": 1, "from": "opencode_alfa", "to": "codex_beta", "kind": "HIVE", "topic": "hive/request", "ts": "2026-11-30T11:27:42", "payload": {"hive_id": "18eccf1a0e6d65873eb7d88d", "type": "request", "subject": "revisar lexer", "protocol": "isymem.hive/1"}}
+grep -c "cuerpo privado" chat.jsonl  ->  0   (bodies never reach the bridge; only metadata)

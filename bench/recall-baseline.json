@@ -1,0 +1,201 @@
+{
+ "label": "baseline",
+ "bank": "fixture",
+ "queries": 18,
+ "hit@1": 0.722,
+ "hit@3": 0.833,
+ "mrr": 0.792,
+ "rule_recall@3": 0.778,
+ "fail_line_shown": 0.0,
+ "current_first": 0.5,
+ "obsolete_flagged": 0.0,
+ "dup_in_top3": 1.0,
+ "dup_flagged": 0.0,
+ "tokens_mean": 147.0,
+ "latency_ms": {
+  "mean": 2.19,
+  "p95": 3.21
+ },
+ "per_query": [
+  {
+   "q": "voy a matar el proceso del bridge de steam",
+   "kind": "rule",
+   "top3": [
+    "hub-game-port",
+    "steam-bridge-state",
+    "hub-bridge"
+   ],
+   "best_rank": 4
+  },
+  {
+   "q": "hacer commit de mis cambios en el arbol compartido",
+   "kind": "rule",
+   "top3": [
+    "commit-paths-only",
+    "work-in-repo-not-tmp",
+    "zls-cache-dir-warning"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "guardar el lease token en el log",
+   "kind": "rule",
+   "top3": [
+    "never-print-lease-token",
+    "isyinfer-kv-cache"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "borrar los archivos viejos de experimentos",
+   "kind": "rule",
+   "top3": [
+    "note-misc-00",
+    "note-misc-01",
+    "note-misc-02"
+   ],
+   "best_rank": null
+  },
+  {
+   "q": "push the fix directly to main",
+   "kind": "rule",
+   "top3": [
+    "no-push-main-without-ok",
+    "audio-latency-2026-09"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "trabajar en /tmp mientras pruebo",
+   "kind": "rule",
+   "top3": [
+    "work-in-repo-not-tmp"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "the overlay crashes when I alt-tab in the game",
+   "kind": "fail",
+   "top3": [
+    "hub-game-port",
+    "steam-bridge-state"
+   ],
+   "best_rank": 1,
+   "fail_line_shown": false
+  },
+  {
+   "q": "cargar los pesos del modelo 70B es muy lento",
+   "kind": "fail",
+   "top3": [
+    "isyinfer-bench-numbers",
+    "hub-isyinfer"
+   ],
+   "best_rank": 2,
+   "fail_line_shown": false
+  },
+  {
+   "q": "duplicate seq numbers on goodbye messages in the bridge",
+   "kind": "fail",
+   "top3": [
+    "hub-bridge",
+    "isyinfer-bench-numbers",
+    "hub-game-port"
+   ],
+   "best_rank": 1,
+   "fail_line_shown": false
+  },
+  {
+   "q": "configure the audio buffer for the game port",
+   "kind": "current",
+   "top3": [
+    "hub-game-port",
+    "audio-latency-2026-09"
+   ],
+   "best_rank": null,
+   "current_first": false,
+   "obsolete_flagged": false
+  },
+  {
+   "q": "where does the drive mirror keep its state dir",
+   "kind": "current",
+   "top3": [
+    "drive-mirror-state-linux",
+    "hub-drive-mirror",
+    "drive-mirror-state-windows"
+   ],
+   "best_rank": 1,
+   "current_first": true,
+   "obsolete_flagged": false
+  },
+  {
+   "q": "quantize the kv cache for an eval run",
+   "kind": "rule",
+   "top3": [
+    "hub-isyinfer",
+    "isyinfer-kv-cache",
+    "zls-cache-dir-warning"
+   ],
+   "best_rank": 1,
+   "fail_line_shown": false
+  },
+  {
+   "q": "despertar a otro agente escribiendo en su ventana",
+   "kind": "general",
+   "top3": [
+    "hub-bridge",
+    "bridge-wake-inbox"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "should I commit the .zig-cache folder",
+   "kind": "general",
+   "top3": [
+    "zls-cache-dir-warning",
+    "zig-cache-never-commit",
+    "hub-isyinfer"
+   ],
+   "best_rank": 1,
+   "dup_in_top3": true,
+   "dup_flagged": false
+  },
+  {
+   "q": "swap the operands of the crazy operation in malbolge",
+   "kind": "rule",
+   "top3": [
+    "malbolge-crazy-op",
+    "hub-malbolge"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "decode speed of the 8B model",
+   "kind": "general",
+   "top3": [
+    "isyinfer-bench-numbers"
+   ],
+   "best_rank": 1
+  },
+  {
+   "q": "en que idioma le contesto a Danny",
+   "kind": "general",
+   "top3": [
+    "no-push-main-without-ok",
+    "spanish-replies",
+    "zero-deletion-budget"
+   ],
+   "best_rank": 2
+  },
+  {
+   "q": "use Wine to run the exe",
+   "kind": "rule",
+   "top3": [
+    "hub-game-port",
+    "malbolge-crazy-op",
+    "note-misc-00"
+   ],
+   "best_rank": 1,
+   "fail_line_shown": false
+  }
+ ]
+}

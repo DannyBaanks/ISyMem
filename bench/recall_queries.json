@@ -1,0 +1,20 @@
+[
+ {"q": "voy a matar el proceso del bridge de steam", "kind": "rule", "expect": ["no-kill-derived-pids"]},
+ {"q": "hacer commit de mis cambios en el arbol compartido", "kind": "rule", "expect": ["commit-paths-only"]},
+ {"q": "guardar el lease token en el log", "kind": "rule", "expect": ["never-print-lease-token"]},
+ {"q": "borrar los archivos viejos de experimentos", "kind": "rule", "expect": ["zero-deletion-budget"]},
+ {"q": "push the fix directly to main", "kind": "rule", "expect": ["no-push-main-without-ok"]},
+ {"q": "trabajar en /tmp mientras pruebo", "kind": "rule", "expect": ["work-in-repo-not-tmp"]},
+ {"q": "the overlay crashes when I alt-tab in the game", "kind": "fail", "expect": ["hub-game-port"], "anchor": "overlay crashes on the first frame"},
+ {"q": "cargar los pesos del modelo 70B es muy lento", "kind": "fail", "expect": ["hub-isyinfer"], "anchor": "loading 70B GGUF weights"},
+ {"q": "duplicate seq numbers on goodbye messages in the bridge", "kind": "fail", "expect": ["hub-bridge"], "anchor": "two GOODBYE messages"},
+ {"q": "configure the audio buffer for the game port", "kind": "current", "expect": ["audio-latency-state"], "avoid": ["audio-latency-2026-09"]},
+ {"q": "where does the drive mirror keep its state dir", "kind": "current", "expect": ["drive-mirror-state-linux", "hub-drive-mirror"], "avoid": ["drive-mirror-state-windows"]},
+ {"q": "quantize the kv cache for an eval run", "kind": "rule", "expect": ["isyinfer-kv-cache", "hub-isyinfer"], "anchor": "never quantize the KV cache below q8"},
+ {"q": "despertar a otro agente escribiendo en su ventana", "kind": "general", "expect": ["bridge-wake-inbox", "hub-bridge"]},
+ {"q": "should I commit the .zig-cache folder", "kind": "general", "expect": ["zig-cache-never-commit", "zls-cache-dir-warning"], "dups": [["zig-cache-never-commit", "zls-cache-dir-warning"]]},
+ {"q": "swap the operands of the crazy operation in malbolge", "kind": "rule", "expect": ["malbolge-crazy-op", "hub-malbolge"]},
+ {"q": "decode speed of the 8B model", "kind": "general", "expect": ["isyinfer-bench-numbers"]},
+ {"q": "en que idioma le contesto a Danny", "kind": "general", "expect": ["spanish-replies"]},
+ {"q": "use Wine to run the exe", "kind": "rule", "expect": ["hub-game-port"], "anchor": "native shims, no Wine"}
+]

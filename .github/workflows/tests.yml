@@ -13,4 +13,7 @@ jobs:
         with:
           python-version: "3.12"
       # Sin ziggrep en CI: cubre el camino de respaldo en Python de las anclas.
-      - run: python3 -m py_compile agent_memory.py && python3 test_agent_memory.py
+      - run: python3 -m py_compile agent_memory.py isymem_hive.py && python3 test_agent_memory.py
+      - run: python3 test_recall.py && python3 bench/recall_eval.py > /dev/null
+      - run: python3 test_isymem_hive.py
+      - run: python3 bench/hive_bench.py --agents 10 --per-agent 5 --idle-seconds 2
