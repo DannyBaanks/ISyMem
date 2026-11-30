@@ -20,6 +20,10 @@ Usage:
   isymem sync                    (refresh the index copy in inline TUI configs)
   isymem setup [--dry-run] [--undo]
 
+Bank resolution (never from the cwd): ISYMEM_DIR > ISYMEM_PROJECT_ROOT >
+~/.config/isyco-memory/config.json{project_root} > the repo holding this file, only if it
+already has docs/agent/memory. With none of those, isymem fails and creates nothing.
+
 Environment (tests / other machines):
   ISYMEM_DIR         memory dir override (skips repo symlink management)
   ISYMEM_STATE_DIR   history/archive/lock dir (default ~/.local/state/isymem)
@@ -57,13 +61,26 @@ def _load_config() -> dict:
         return {}
 
 
+ROOT_SOURCE = "none"
+
+
 def _default_root() -> Path | None:
-    """The project whose agents share the bank: env > config > the repo this file lives in (tools/<this>)."""
+    """The project whose agents share the bank: env > config > the repo this file lives in (tools/<this>).
+
+    The last fallback only applies when that repo ALREADY has a bank (docs/agent/memory exists):
+    it never makes a new bank, so a copy of this file sitting in a random repo cannot silently
+    become "the" memory just because the cwd happens to be there (@fail#1d08 in hub-agents).
+    """
+    global ROOT_SOURCE
     configured = os.environ.get("ISYMEM_PROJECT_ROOT") or CONFIG.get("project_root")
     if configured:
+        ROOT_SOURCE = "env ISYMEM_PROJECT_ROOT" if os.environ.get("ISYMEM_PROJECT_ROOT") else f"config {CONFIG_DIR / 'config.json'}"
         return Path(configured).expanduser().resolve()
     here = Path(__file__).resolve().parent.parent
-    return here if (here / "docs" / "agent").is_dir() else None
+    if (here / "docs" / "agent" / "memory").is_dir():
+        ROOT_SOURCE = f"repo containing this file ({here})"
+        return here
+    return None
 
 
 def claude_project_dir(root: Path) -> Path:
@@ -171,20 +188,35 @@ STOPWORDS = set(
 
 # ---------------------------------------------------------------- paths/locks
 
+def _no_bank_error() -> SystemExit:
+    return SystemExit(
+        "isymem: no memory bank configured for this invocation. Nothing was created.\n"
+        f"  cwd            : {Path.cwd()}\n"
+        f"  config file    : {CONFIG_DIR / 'config.json'} (project_root, user)\n"
+        "  or set ISYMEM_PROJECT_ROOT=<project>, or ISYMEM_DIR=<memory dir> for a standalone bank.\n"
+        "  (A bank is never created implicitly from the cwd: that produced empty per-repo banks, @fail#1d08.)")
+
+
 def resolve_mem_dir() -> Path:
+    """Where the bank is. Order: ISYMEM_DIR > configured project (env/config) > repo holding this file.
+
+    Read commands must not create anything: an unconfigured `isymem` from an arbitrary cwd fails
+    loudly instead of making an empty bank. Only an explicit ISYMEM_DIR (or a configured project
+    on a write, via ensure_links) creates directories.
+    """
     override = os.environ.get("ISYMEM_DIR")
     if override:
         p = Path(override).expanduser()
         p.mkdir(parents=True, exist_ok=True)
         return p.resolve()
     if REPO_MEM_LINK is None or CLAUDE_MEM_DIR is None:
-        raise SystemExit("isymem: no project configured. Set ISYMEM_PROJECT_ROOT, or write "
-                         f'{CONFIG_DIR / "config.json"} with {{"project_root": "/path/to/project", "user": "Name"}}, '
-                         "or point ISYMEM_DIR at a memory directory.")
+        raise _no_bank_error()
     if REPO_MEM_LINK.is_dir():
         return REPO_MEM_LINK.resolve()
     if CLAUDE_MEM_DIR.is_dir():
         return CLAUDE_MEM_DIR
+    # Configured project without a bank yet: this is a first run for a project the user named
+    # explicitly, so creating it is what they asked for. Never reached without a configuration.
     CLAUDE_MEM_DIR.mkdir(parents=True, exist_ok=True)
     return CLAUDE_MEM_DIR
 
@@ -1349,6 +1381,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     actual = {m.path.name for m in bank}
 
     print(f"Memory directory : {mem_dir}")
+    print(f"Resolved via     : {'env ISYMEM_DIR' if os.environ.get('ISYMEM_DIR') else ROOT_SOURCE}")
     if not os.environ.get("ISYMEM_DIR") and REPO_MEM_LINK is not None:
         print(f"Repo symlink     : {REPO_MEM_LINK} -> {REPO_MEM_LINK.resolve() if REPO_MEM_LINK.exists() else 'MISSING'}")
     print(f"History/archive  : {STATE_DIR}")
