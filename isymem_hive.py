@@ -421,6 +421,105 @@ def pidfd_supported() -> bool:
         return False
 
 
+# ------------------------------------------------------------------ authority: cooperative vs managed
+
+_POLICY: tuple | None = None
+
+
+def policy_path() -> Path:
+    return Path(os.environ.get("ISYMEM_HIVE_POLICY") or HOME / ".config" / "isymem" / "hive-policy.json")
+
+
+def load_policy() -> tuple[str, dict | None, str | None, str | None]:
+    """(mode, policy, sha256, error). Managed mode is on when the policy file exists or
+    ISYMEM_HIVE_MODE=managed; then any problem with the file FAILS CLOSED (error is set).
+
+    The file must be a regular file owned by root or by this uid and not writable by group/others;
+    ISYMEM_HIVE_POLICY_SHA256 pins its exact content; ISYMEM_HIVE_POLICY_ROOT_ONLY=1 requires root
+    ownership. A policy owned by this uid can still be edited by any process of this uid: that is an
+    operator convenience, not a boundary (see docs/hive/AMENAZAS.md)."""
+    global _POLICY
+    if _POLICY is not None:
+        return _POLICY
+    path = policy_path()
+    forced = os.environ.get("ISYMEM_HIVE_MODE", "").lower() == "managed"
+    if not path.exists() and not forced:
+        _POLICY = ("cooperative", None, None, None)
+        return _POLICY
+    err, data, digest = None, None, None
+    try:
+        st = os.stat(path, follow_symlinks=False)
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        import stat as _st
+        if not _st.S_ISREG(st.st_mode):
+            err = "policy is not a regular file"
+        elif st.st_uid not in (0, os.getuid()):
+            err = "policy is owned by another user"
+        elif os.environ.get("ISYMEM_HIVE_POLICY_ROOT_ONLY") == "1" and st.st_uid != 0:
+            err = "policy must be owned by root (ISYMEM_HIVE_POLICY_ROOT_ONLY=1)"
+        elif st.st_mode & 0o022:
+            err = "policy is writable by group or others"
+        elif os.environ.get("ISYMEM_HIVE_POLICY_SHA256") and \
+                not secrets.compare_digest(os.environ["ISYMEM_HIVE_POLICY_SHA256"].lower(), digest):
+            err = "policy content does not match ISYMEM_HIVE_POLICY_SHA256"
+        else:
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("grants"), list):
+                err, data = "policy has no 'grants' list", None
+    except FileNotFoundError:
+        err = f"managed mode but no policy at {path}"
+    except (OSError, ValueError) as e:
+        err, data = f"policy unreadable: {type(e).__name__}", None
+    _POLICY = ("managed", data, digest, err)
+    return _POLICY
+
+
+def granted_scopes(nick: str, harness: str, workspace: str) -> set[str] | None:
+    """Scopes the managed policy grants to this identity (None = no grant). Cooperative: None."""
+    mode, pol, _, err = load_policy()
+    if mode != "managed" or err or not pol:
+        return None
+    out: set[str] = set()
+    hit = False
+    for g in pol["grants"]:
+        if not isinstance(g, dict):
+            continue
+        if not fnmatch.fnmatch(nick, str(g.get("nick", "*"))) or not fnmatch.fnmatch(harness, str(g.get("harness", "*"))):
+            continue
+        pref = g.get("workspace_prefix")
+        if pref and not (workspace == str(Path(pref).expanduser()) or
+                         workspace.startswith(str(Path(pref).expanduser()).rstrip("/") + "/")):
+            continue
+        hit = True
+        out |= {str(x).lower() for x in g.get("scopes", [])}
+    return out if hit else None
+
+
+def grant_check(s: dict) -> tuple[bool, str]:
+    """Re-validate a session's authority against the CURRENT policy (managed mode only)."""
+    mode, _, digest, err = load_policy()
+    if mode == "cooperative":
+        return True, ""
+    if err:
+        return False, f"managed mode: {err} (fail closed)"
+    if s.get("grant_mode") != "managed":
+        return False, f"session {s['nick']} was registered without a managed grant; join again"
+    g = granted_scopes(s["nick"], s["harness"], s["workspace"])
+    if g is None:
+        return False, f"policy grants nothing to {s['nick']} ({s['harness']}, {s['workspace']})"
+    if "*" not in g and not set(s["scopes"]) <= g:
+        return False, f"policy no longer grants scopes {sorted(set(s['scopes']) - g)} to {s['nick']}"
+    return True, ""
+
+
+def is_admin(s: dict) -> bool:
+    mode, pol, _, err = load_policy()
+    if mode != "managed" or err or not pol or not grant_check(s)[0]:
+        return False
+    return any(fnmatch.fnmatch(s["nick"], str(p)) for p in pol.get("admins", []))
+
+
 # ------------------------------------------------------------------ sessions
 
 SESSION_COLS = ("session_id", "nick", "pid", "starttime", "boot_id", "harness", "project", "workspace", "scopes",
@@ -540,6 +639,16 @@ def cmd_join(a) -> int:
     if harness == "claude":
         receive.append("claude-hook")
     workspace = str(Path(a.workspace or os.getcwd()).resolve())
+    mode, _, pol_sha, pol_err = load_policy()
+    if mode == "managed":
+        # HIVE-03: scopes come from the external policy, never from the agent's own request.
+        if pol_err:
+            raise HiveError(f"hive: managed mode: {pol_err}; refusing to register (fail closed)", 4)
+        g = granted_scopes(nick, harness, workspace)
+        if g is None:
+            raise HiveError(f"hive: managed mode: no grant for nick={nick} harness={harness} workspace={workspace}", 4)
+        if "*" not in g and not set(scopes) <= g:
+            raise HiveError(f"hive: managed mode: scopes {sorted(set(scopes) - g)} are not granted to {nick}", 4)
     t = now()
     token = None
     with tx() as c:
@@ -548,6 +657,11 @@ def cmd_join(a) -> int:
                 and s["status"] not in ENDED and s["harness"] == harness]
         if same:  # idempotent: the same harness process joining again renews its session
             s = max(same, key=lambda x: x["joined_at"])
+            if mode == "cooperative" and "*" not in s["scopes"] and not set(scopes) <= set(s["scopes"]):
+                raise HiveError(f"hive: cooperative mode: a session cannot widen its own scopes "
+                                f"({sorted(set(scopes) - set(s['scopes']))} not in its registration). Scopes here "
+                                "are a declaration, not a grant: use a managed policy for real grants, or "
+                                "`leave` and join as a new session.", 4)
             s["nick"] = nick if s["nick"] == nick else _pick_nick(nick, sessions, s["session_id"])
             created = False
         else:
@@ -561,7 +675,7 @@ def cmd_join(a) -> int:
             "project": (a.project or "").lower(), "workspace": workspace, "scopes": scopes,
             "capabilities": sorted(set(a.cap or [])), "receive": receive, "tmux_pane": tmux_pane,
             "lease_s": lease, "heartbeat_at": t, "lease_expires_at": t + lease, "status": "active",
-            "bridge_id": a.bridge_id or s.get("bridge_id"), "grant_mode": "cooperative", "policy_sha256": None,
+            "bridge_id": a.bridge_id or s.get("bridge_id"), "grant_mode": mode, "policy_sha256": pol_sha,
         })
         save_session(c, s)
         fault("join.before_commit")
@@ -605,6 +719,13 @@ def pending_from_previous(s: dict) -> int:
 
 
 def adopt_previous(s: dict) -> int:
+    ok, why = grant_check(s)
+    if not ok:
+        raise HiveError(f"hive: cannot resume: {why}", 4)
+    return _adopt(s)
+
+
+def _adopt(s: dict) -> int:
     """Continuity across sessions: re-address non-terminal messages of earlier, no-longer-live sessions
     with the same nick + project + uid to the new session, in one transaction (receipt per message)."""
     moved = 0
@@ -612,6 +733,8 @@ def adopt_previous(s: dict) -> int:
         for o in _previous_sessions(s, c):
             rows = c.execute(f"SELECT * FROM messages WHERE to_session=? AND {_not_terminal_sql()}",
                              (o["session_id"],)).fetchall()
+            # re-validated: only messages inside the NEW session's (granted) scopes move over
+            rows = [r for r in rows if r["scope"] in s["scopes"] or "*" in s["scopes"]]
             for r in rows:
                 m = dict(r)
                 c.execute("UPDATE messages SET to_session=?, to_nick=?, adopted_from=? WHERE id=?",
@@ -665,10 +788,6 @@ def cmd_revoke(a) -> int:
     return 0
 
 
-def is_admin(s: dict) -> bool:
-    return False
-
-
 def poke_listener(sid: str) -> None:
     """Tell a running listener to re-read its session (it exits if the session ended)."""
     with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
@@ -695,6 +814,10 @@ def heartbeat(me: dict, status: str | None = None, force: bool = True) -> dict:
             refused = f"hive: session {s['nick']} is {s['status']} ({s.get('end_reason') or '-'}); join again"
         elif not process_alive(s):
             refused = f"hive: the process registered for {s['nick']} is gone; join again"
+        elif not grant_check(s)[0]:
+            s.update(status="revoked", left_at=t, lease_expires_at=t, end_reason="policy: " + grant_check(s)[1])
+            save_session(c, s)
+            refused = f"hive: {grant_check(s)[1]}; session revoked"
         elif t > float(s["lease_expires_at"]) and any(
                 o["nick"] == s["nick"] and o["session_id"] != s["session_id"] and liveness(o) == "alive"
                 for o in list_sessions(c)):
@@ -864,7 +987,12 @@ def _rate_ok(c, me: dict) -> bool:
 
 
 def _allowed(sender: dict, target: dict, scope: str) -> tuple[bool, str]:
-    """Deny by default: both ends registered, scope shared, optional policy allow/deny lists."""
+    """Deny by default: both ends registered, scope shared, optional policy allow/deny lists, and in
+    managed mode both grants re-validated against the current policy."""
+    for who in (sender, target):
+        ok, why = grant_check(who)
+        if not ok:
+            return False, why
     ss, ts = set(sender["scopes"]), set(target["scopes"])
     if not (scope in ss or "*" in ss):
         return False, f"sender is not registered for scope {scope!r}"
@@ -1060,6 +1188,9 @@ def cmd_reclaim(a) -> int:
             raise HiveError(f"hive: you already hold {a.id}", 7)
         if acceptor_alive(m, c):
             raise HiveError(f"hive: {a.id} is held by a live session; it must release it first", 7)
+        ok, why = grant_check(me)
+        if not ok or not (m["scope"] in me["scopes"] or "*" in me["scopes"]):
+            raise HiveError(f"hive: cannot reclaim: {why or 'scope ' + m['scope'] + ' is not yours'}", 4)
         prev = m["accepted_by"]
         c.execute("UPDATE messages SET accepted_by=?, accepted_ts=?, attempt=attempt+1 WHERE id=? AND state='ACKNOWLEDGED'",
                   (me["session_id"], now(), m["id"]))

@@ -457,5 +457,91 @@ class Hive06AcceptedWork(base.HiveBase):
         self.assertEqual(a.run("verify")["rc"], 0)
 
 
+class Hive03Authority(base.HiveBase):
+    """HIVE-03: cooperative registration is not authorization; managed mode takes scopes from an
+    external policy, fails closed, and re-validates on send, heartbeat, resume and reclaim."""
+
+    def write_policy(self, grants, admins=(), mode=0o600):
+        p = self.tmp / "policy.json"
+        p.write_text(json.dumps({"version": 1, "grants": grants, "admins": list(admins)}))
+        os.chmod(p, mode)
+        return p
+
+    def managed(self, **extra):
+        self.env.update(ISYMEM_HIVE_POLICY=str(self.tmp / "policy.json"), **extra)
+
+    def test_cooperative_rejoin_cannot_widen_scopes(self):
+        c = self.agent("gamma", ["--project", "demo"])
+        r = c.run("join", "--nick", "gamma", "--project", "demo", "--scope", "prod-secrets")
+        self.assertEqual(r["rc"], 4)
+        self.assertIn("cannot widen", r["err"])
+        st = json.loads(c.ok("status", "--json"))
+        self.assertEqual(st["scopes"], ["demo"])
+        self.assertEqual(st["grant_mode"], "cooperative")
+        c.ok("join", "--nick", "gamma", "--project", "demo")  # same or narrower is fine
+
+    def test_managed_mode_fails_closed(self):
+        self.managed(ISYMEM_HIVE_MODE="managed")  # no policy file at all
+        r = self.agent("alfa").run("join", "--nick", "alfa", "--project", "demo")
+        self.assertEqual(r["rc"], 4)
+        self.assertIn("fail closed", r["err"])
+        self.write_policy([{"nick": "*", "scopes": ["demo"]}], mode=0o664)
+        r = self.agent("alfa2").run("join", "--nick", "alfa", "--project", "demo")
+        self.assertIn("writable by group", r["err"])
+        self.write_policy([{"nick": "*", "scopes": ["demo"]}])
+        self.env["ISYMEM_HIVE_POLICY_SHA256"] = "0" * 64
+        r = self.agent("alfa3").run("join", "--nick", "alfa", "--project", "demo")
+        self.assertIn("does not match", r["err"])
+
+    def test_managed_grants_come_from_policy(self):
+        ws = str(self.tmp / "ws")
+        os.makedirs(ws)
+        self.write_policy([{"nick": "alfa", "workspace_prefix": ws, "scopes": ["demo"]},
+                           {"nick": "beta", "scopes": ["demo", "ops"]}], admins=["beta"])
+        self.managed()
+        a = self.agent("alfa")
+        self.assertEqual(a.run("join", "--nick", "alfa", "--project", "demo", "--workspace", ws, "--scope", "ops")["rc"], 4)
+        self.assertEqual(a.run("join", "--nick", "alfa", "--project", "demo", "--workspace", str(self.tmp))["rc"], 4)
+        a.ok("join", "--nick", "alfa", "--project", "demo", "--workspace", ws)
+        self.assertEqual(json.loads(a.ok("status", "--json"))["grant_mode"], "managed")
+        self.assertEqual(self.agent("mallory").run("join", "--nick", "mallory", "--project", "demo")["rc"], 4)
+        b = self.agent("beta", ["--project", "demo"])
+        a.ok("send", "beta", "hola")
+        # an admin may revoke others in managed mode
+        self.assertEqual(a.run("revoke", "beta")["rc"], 4)  # a non-admin cannot revoke others
+        b.ok("revoke", "alfa")
+        self.assertEqual(a.run("send", "beta", "x")["rc"], 4)
+
+    def test_policy_change_is_revalidated(self):
+        self.write_policy([{"nick": "*", "scopes": ["demo"]}])
+        self.managed()
+        a = self.agent("alfa", ["--project", "demo"])
+        b = self.agent("beta", ["--project", "demo"])
+        a.ok("send", "beta", "antes")
+        self.write_policy([{"nick": "beta", "scopes": ["demo"]}])  # alfa's grant withdrawn
+        r = a.run("send", "beta", "despues")
+        self.assertEqual(r["rc"], 3)
+        self.assertIn("grants nothing to alfa", r["err"])
+        r = a.run("heartbeat")
+        self.assertEqual(r["rc"], 4)
+        self.assertIn("revoked", r["err"])
+        self.assertEqual(a.run("status")["rc"], 4)
+        del b
+
+    def test_resume_only_adopts_granted_scopes(self):
+        self.write_policy([{"nick": "alfa", "scopes": ["demo", "ops"]}, {"nick": "beta", "scopes": ["demo", "ops"]}])
+        self.managed()
+        a = self.agent("alfa", ["--project", "demo", "--scope", "ops"])
+        b = self.agent("beta", ["--project", "demo", "--scope", "ops"])
+        m_demo = sent_id(a.ok("send", "beta", "x", "--scope", "demo"))
+        m_ops = sent_id(a.ok("send", "beta", "y", "--scope", "ops"))
+        b.kill()
+        self.write_policy([{"nick": "alfa", "scopes": ["demo", "ops"]}, {"nick": "beta", "scopes": ["demo"]}])
+        b2 = self.agent("beta", ["--project", "demo", "--resume"])
+        ids = {m["id"] for m in json.loads(b2.ok("inbox", "--json"))}
+        self.assertEqual(ids, {m_demo})
+        self.assertNotIn(m_ops, ids)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
