@@ -1494,10 +1494,82 @@ def cmd_compact(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------- setup / sync
 
-def render_inline_block(mem_dir: Path) -> str:
+# Inline index budget: keep global instruction files compact (4-8 KiB L0 target, well below
+# Antigravity's 24 KB hard truncation ceiling). Small banks stay verbatim; larger banks emit a
+# deterministic L0/L1 compact index pointing to MEMORY.md + project hubs + MCP tools.
+INLINE_INDEX_BUDGET_BYTES = 2400
+
+# Per-client global instruction budgets: (hard_limit_bytes, target_l0_bytes, required_blocks)
+CLIENT_BUDGETS: dict[str, tuple[int, int, tuple[str, ...]]] = {
+    "agy/gemini": (24_000, 8_192, ("isymem:setup",)),
+    "codex": (16_384, 8_192, ("isymem:setup",)),
+    "qwen": (16_384, 8_192, ("isymem:setup",)),
+    "opencode": (16_384, 8_192, ("isymem:setup",)),
+    "claude": (4_096, 4_096, ("isymem:setup",)),
+}
+
+
+def _compact_index_summary(mem_dir: Path, raw_index: str) -> str:
+    """Deterministic L0/L1 compact summary of MEMORY.md (no LLM; preserves all discovery pointers)."""
+    sha = hashlib.sha256(raw_index.encode("utf-8", errors="replace")).hexdigest()[:12]
+    entries = parse_memory_index(mem_dir)
+    hubs: list[str] = []
+    general_count = 0
+    for _title, fn, _desc, _line in entries:
+        if not fn:
+            continue
+        if fn.startswith(HUB_PREFIX) and fn.endswith(".md"):
+            hubs.append(fn[len(HUB_PREFIX):-3])
+        else:
+            general_count += 1
+    hubs_sorted = sorted(dict.fromkeys(hubs))
+    proj_line = ", ".join(hubs_sorted) if hubs_sorted else "(ninguno aún)"
+    lines = [
+        f"- **Banco:** `{display_dir(mem_dir)}/MEMORY.md` ({len(raw_index.encode('utf-8'))} B, {general_count} reglas generales, {len(hubs_sorted)} proyectos, sha256 `{sha}`).",
+        f"- **Proyectos ({len(hubs_sorted)}):** {proj_line}.",
+        "- **Carga progresiva (L1→L3):** `isymem <proyecto>` · `isymem <proyecto> --open --rules` · `isymem recall \"<tarea>\"` · `isymem show <slug>` · `isymem list`.",
+        "- **Vía MCP (ISyMCP / remoto):** `memory_projects`, `memory_context`, `memory_recall`, `memory_show`, `memory_add`, `memory_update`, `memory_history`, `memory_forget` (`CONTEXT_ONLY`: nunca otorga permisos de ejecución).",
+    ]
+    return "\n".join(lines)
+
+
+def render_inline_block(mem_dir: Path, *, mode: str | None = None) -> str:
     index_file = mem_dir / "MEMORY.md"
-    index = index_file.read_text(encoding="utf-8", errors="replace").strip() if index_file.is_file() else "(empty)"
-    return f"{rule_body()}\n\n{INDEX_HEADING}\n\n{index}"
+    raw_index = index_file.read_text(encoding="utf-8", errors="replace").strip() if index_file.is_file() else "(empty)"
+    eff_mode = (mode or os.environ.get("ISYMEM_INLINE_MODE") or "auto").strip().lower()
+    try:
+        budget = int(os.environ.get("ISYMEM_INLINE_BUDGET_BYTES") or INLINE_INDEX_BUDGET_BYTES)
+    except ValueError:
+        budget = INLINE_INDEX_BUDGET_BYTES
+    use_compact = eff_mode == "compact" or (
+        eff_mode != "full" and len(raw_index.encode("utf-8")) > budget
+    )
+    rendered_index = _compact_index_summary(mem_dir, raw_index) if use_compact else raw_index
+    return f"{rule_body()}\n\n{INDEX_HEADING}\n\n{rendered_index}"
+
+
+def _all_setup_targets() -> list[tuple[str, Path, bool]]:
+    """Standard TUI targets plus isolated AGY account GEMINI.md files (symlink-deduplicated)."""
+    targets: list[tuple[str, Path, bool]] = list(SETUP_TARGETS)
+    accounts_dir = HOME / ".gemini" / "antigravity-cli" / "accounts"
+    seen: set[Path] = set()
+    for _label, path, _inline in targets:
+        with contextlib.suppress(OSError):
+            seen.add(path.resolve() if path.exists() or path.is_symlink() else path)
+    if accounts_dir.is_dir():
+        for entry in sorted(accounts_dir.iterdir()):
+            slot_gmd = entry / "home" / ".gemini" / "GEMINI.md"
+            if not (slot_gmd.exists() or slot_gmd.is_symlink()):
+                continue
+            try:
+                resolved = slot_gmd.resolve()
+            except OSError:
+                resolved = slot_gmd
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            targets.append((f"agy:{entry.name}", slot_gmd, True))
+    return targets
 
 
 def _block_rx() -> re.Pattern[str]:
@@ -1541,7 +1613,7 @@ def sync_inline_targets(mem_dir: Path) -> list[str]:
         return []
     block = render_inline_block(mem_dir)
     done = []
-    for label, path, inline in SETUP_TARGETS:
+    for label, path, inline in _all_setup_targets():
         if inline and path.is_file():
             with contextlib.suppress(OSError):
                 if _apply_marker_block(path, block, dry_run=False, undo=False, only_if_present=True) == "updated":
@@ -1549,11 +1621,121 @@ def sync_inline_targets(mem_dir: Path) -> list[str]:
     return done
 
 
+def _inspect_bootstrap_target(label: str, path: Path, inline: bool) -> dict:
+    budget_key = "agy/gemini" if label.startswith("agy") else label
+    hard_limit, target_l0, req_blocks = CLIENT_BUDGETS.get(budget_key, (16_384, 8_192, ("isymem:setup",)))
+    exists = path.is_file()
+    raw = path.read_bytes() if exists else b""
+    text = raw.decode("utf-8", errors="replace") if exists else ""
+    marker_hits = re.findall(r"<!--\s*([a-zA-Z0-9_:-]+)\s+begin\s*-->", text)
+    block_counts: dict[str, int] = {}
+    for b in marker_hits:
+        block_counts[b] = block_counts.get(b, 0) + 1
+    duplicates = sorted(k for k, c in block_counts.items() if c > 1)
+    missing = [b for b in req_blocks if b not in block_counts] if exists else []
+    size_b = len(raw)
+    est_tokens = math.ceil(size_b / 4) if size_b else 0
+    truncated_bytes = max(0, size_b - hard_limit)
+    issues: list[str] = []
+    if exists and truncated_bytes > 0:
+        issues.append(f"TRUNCATION_RISK: {size_b} B > hard limit {hard_limit} B (loses {truncated_bytes} B)")
+    if duplicates:
+        issues.append(f"DUPLICATE_BLOCKS: {', '.join(duplicates)}")
+    if missing:
+        issues.append(f"MISSING_REQUIRED: {', '.join(missing)}")
+    return {
+        "label": label,
+        "path": str(path),
+        "symlink_target": str(path.resolve()) if path.is_symlink() else None,
+        "inline": inline,
+        "exists": exists,
+        "bytes": size_b,
+        "est_tokens": est_tokens,
+        "hard_limit": hard_limit,
+        "target_l0": target_l0,
+        "over_target": exists and size_b > target_l0,
+        "truncated_bytes": truncated_bytes,
+        "sha256": hashlib.sha256(raw).hexdigest() if exists else None,
+        "blocks": sorted(block_counts),
+        "duplicates": duplicates,
+        "missing": missing,
+        "issues": issues,
+    }
+
+
+def cmd_bootstrap(args: argparse.Namespace) -> int:
+    """Deterministic L0 bootstrap verifier & compiler across all TUI global instruction files."""
+    mem_dir = ensure_links()
+    targets = _all_setup_targets()
+    backup_manifest: dict | None = None
+
+    if args.sync:
+        backup_root = Path(args.backup_dir).expanduser() if args.backup_dir else (STATE_DIR / "bootstrap-backups" / stamp())
+        backup_root.mkdir(parents=True, exist_ok=True)
+        backed_up: list[dict] = []
+        for idx, (label, path, _inline) in enumerate(targets):
+            if not path.is_file():
+                continue
+            raw = path.read_bytes()
+            safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", label)
+            bfile = backup_root / f"{idx:02d}_{safe_name}.md"
+            bfile.write_bytes(raw)
+            backed_up.append({
+                "label": label,
+                "original": str(path),
+                "backup": str(bfile),
+                "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "rollback_cmd": f"cp '{bfile}' '{path}'",
+            })
+        backup_manifest = {"created_at": iso_now(), "backup_dir": str(backup_root), "files": backed_up}
+        atomic_write(backup_root / "manifest.json", json.dumps(backup_manifest, indent=2) + "\n")
+
+        with bank_lock():
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            atomic_write(CANONICAL_RULE_PATH, rule_body() + "\n")
+            block = render_inline_block(mem_dir, mode=args.mode or "compact")
+            for _label, path, inline in targets:
+                if not path.is_file():
+                    continue
+                if inline:
+                    _apply_marker_block(path, block, dry_run=False, undo=False, only_if_present=True)
+                else:
+                    _apply_marker_block(path, "@~/.config/isyco-memory/agents.md", dry_run=False, undo=False, only_if_present=True)
+
+    rows = [_inspect_bootstrap_target(label, path, inline) for label, path, inline in targets]
+    errors = [r for r in rows if r["issues"]]
+    report = {
+        "ok": len(errors) == 0,
+        "mem_dir": str(display_dir(mem_dir)),
+        "targets": rows,
+        **({"backup": backup_manifest} if backup_manifest else {}),
+    }
+
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        if backup_manifest:
+            print(f"BACKUP: {backup_manifest['backup_dir']} ({len(backup_manifest['files'])} files, manifest.json)")
+        for r in rows:
+            if not r["exists"]:
+                continue
+            flag = "FAIL" if r["issues"] else ("WARN" if r["over_target"] else "OK  ")
+            print(
+                f"  [{flag}] {r['label']:<14} {r['bytes']:>6} B (~{r['est_tokens']:>4} tok) "
+                f"lim={r['hard_limit']} B  blocks={','.join(r['blocks']) or '-'}  {r['path']}"
+            )
+            for iss in r["issues"]:
+                print(f"         ! {iss}")
+        print(f"BOOTSTRAP: {'OK' if report['ok'] else f'FAIL ({len(errors)} target(s) with issues)'}")
+    return 0 if report["ok"] else 1
+
+
 def cmd_sync(_args: argparse.Namespace) -> int:
     mem_dir = ensure_links()
     with bank_lock():
         block = render_inline_block(mem_dir)
-        for label, path, inline in SETUP_TARGETS:
+        for label, path, inline in _all_setup_targets():
             if not inline:
                 continue
             status = _apply_marker_block(path, block, dry_run=False, undo=False, only_if_present=True) \
@@ -1569,7 +1751,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         atomic_write(CANONICAL_RULE_PATH, rule_body() + "\n")
         print(f"  canonical rule: {CANONICAL_RULE_PATH}")
     inline_block = render_inline_block(mem_dir)
-    for label, target_path, inline in SETUP_TARGETS:
+    for label, target_path, inline in _all_setup_targets():
         if not target_path.parent.is_dir() and not args.undo:
             print(f"  {label:<12} skipped (harness not installed: {target_path.parent})")
             continue
@@ -1800,6 +1982,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--undo", action="store_true")
     p.set_defaults(fn=cmd_setup)
+
+    p = sub.add_parser("bootstrap", help="Verify/compile deterministic L0 global instruction budgets across all TUIs")
+    p.add_argument("--check", action="store_true", help="Audit all global instruction files (default)")
+    p.add_argument("--sync", action="store_true", help="Backup (SHA-256 manifest) and compile compact L0 blocks")
+    p.add_argument("--mode", choices=("auto", "compact", "full"), default="compact", help="Inline index mode for --sync")
+    p.add_argument("--backup-dir", default="", help="Custom backup directory for --sync")
+    p.add_argument("--json", action="store_true", help="Emit JSON report")
+    p.set_defaults(fn=cmd_bootstrap)
 
     return ap
 

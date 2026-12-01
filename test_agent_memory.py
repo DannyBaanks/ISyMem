@@ -367,6 +367,68 @@ class IsymemTest(unittest.TestCase):
         self.assertIn("Resolved via     : env ISYMEM_DIR", doc.stdout)
         self.assertIn(str(self.mem.resolve()), doc.stdout)
 
+    def test_bootstrap_compact_prevents_truncation_and_backs_up(self):
+        # Create a large MEMORY.md (>2400 B) with hubs + general rules.
+        self.run_cli("hub", "alpha", "--name", "Alpha", "--desc", "Alpha project")
+        self.run_cli("hub", "beta", "--name", "Beta", "--desc", "Beta project")
+        for i in range(25):
+            self.save(f"rule-{i:02d}", "--name", f"Rule {i:02d}",
+                      "--desc", f"Detailed general rule number {i:02d} with extra context padding to exceed inline budget")
+        gem_dir = self.home / ".gemini"
+        gem_dir.mkdir(parents=True)
+        gem_file = gem_dir / "GEMINI.md"
+        # Seed oversized >24KB GEMINI.md with handoff + isymem + rtk blocks
+        gem_file.write_text(
+            "<!-- agy-dash:handoff begin -->\n# Handoff\n<!-- agy-dash:handoff end -->\n\n"
+            "<!-- isymem:setup begin -->\n" + ("x" * 25000) + "\n<!-- isymem:setup end -->\n\n"
+            "<!-- rtk:setup begin -->\n# RTK\n<!-- rtk:setup end -->\n",
+            encoding="utf-8",
+        )
+        # Before sync: bootstrap --check must flag TRUNCATION_RISK (exit 1)
+        chk_before = self.run_cli("bootstrap", "--check", "--json", ok=False)
+        self.assertNotEqual(chk_before.returncode, 0)
+        data_before = json.loads(chk_before.stdout)
+        self.assertFalse(data_before["ok"])
+        agy_before = next(t for t in data_before["targets"] if t["label"] == "agy/gemini")
+        self.assertGreater(agy_before["truncated_bytes"], 0)
+
+        # Sync with explicit backup dir: shrinks well below 8 KiB, preserves handoff & rtk, writes SHA-256 manifest
+        bdir = self.home / "backups"
+        synced = self.run_cli("bootstrap", "--sync", "--backup-dir", str(bdir), "--json")
+        data_after = json.loads(synced.stdout)
+        self.assertTrue(data_after["ok"])
+        agy_after = next(t for t in data_after["targets"] if t["label"] == "agy/gemini")
+        self.assertEqual(agy_after["truncated_bytes"], 0)
+        self.assertLess(agy_after["bytes"], 8192)
+        self.assertIn("agy-dash:handoff", agy_after["blocks"])
+        self.assertIn("rtk:setup", agy_after["blocks"])
+        self.assertIn("isymem:setup", agy_after["blocks"])
+        manifest = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest["files"]), 1)
+        self.assertEqual(manifest["files"][0]["sha256"], agy_before["sha256"])
+
+    def test_bootstrap_syncs_isolated_agy_account_slots_and_detects_duplicates(self):
+        self.run_cli("hub", "isymcp", "--name", "ISyMCP", "--desc", "MCP hub")
+        root_gem = self.home / ".gemini" / "GEMINI.md"
+        root_gem.parent.mkdir(parents=True)
+        root_gem.write_text("<!-- isymem:setup begin -->\nold\n<!-- isymem:setup end -->\n", encoding="utf-8")
+        slot_a = self.home / ".gemini" / "antigravity-cli" / "accounts" / "danny" / "home" / ".gemini" / "GEMINI.md"
+        slot_a.parent.mkdir(parents=True)
+        slot_a.write_text("<!-- isymem:setup begin -->\nold\n<!-- isymem:setup end -->\n", encoding="utf-8")
+        slot_dup = self.home / ".gemini" / "antigravity-cli" / "accounts" / "bad" / "home" / ".gemini" / "GEMINI.md"
+        slot_dup.parent.mkdir(parents=True)
+        slot_dup.write_text(
+            "<!-- rtk:setup begin -->\na\n<!-- rtk:setup end -->\n"
+            "<!-- rtk:setup begin -->\nb\n<!-- rtk:setup end -->\n"
+            "<!-- isymem:setup begin -->\nold\n<!-- isymem:setup end -->\n",
+            encoding="utf-8",
+        )
+        res = self.run_cli("bootstrap", "--check", "--json", ok=False)
+        data = json.loads(res.stdout)
+        labels = [t["label"] for t in data["targets"]]
+        self.assertIn("agy:danny", labels)
+        bad = next(t for t in data["targets"] if t["label"] == "agy:bad")
+        self.assertIn("rtk:setup", bad["duplicates"])
 
 
 if __name__ == "__main__":
