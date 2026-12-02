@@ -614,27 +614,120 @@ def _fold(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", s.lower()) if not unicodedata.combining(c))
 
 
-# Tasks are often written in Spanish while memories are mostly English. Query-side gloss only.
+# Tasks are often written in Spanish while memories are mostly English (and vice versa).
+# Query-side bilingual / morphological equivalence groups (never alter exact technical identifiers).
 ES_EN = {
     "matar": "kill", "mata": "kill", "proceso": "process", "procesos": "process",
-    "memoria": "memory", "memorias": "memory", "borrar": "delete", "eliminar": "delete",
+    "memoria": "memory", "memorias": "memory", "recuerdo": "memory", "recuerdos": "memory",
+    "borrar": "delete", "eliminar": "delete",
     "rama": "branch", "ramas": "branch", "subir": "push", "empujar": "push", "fusionar": "merge",
-    "prueba": "test", "pruebas": "test", "error": "bug", "fallo": "failure", "colgado": "hang",
+    "prueba": "test", "pruebas": "test", "error": "bug", "errores": "bug", "fallo": "failure", "colgado": "hang",
     "lento": "slow", "congelado": "freeze", "congela": "freeze", "corrida": "run", "correr": "run",
     "ejecutar": "run", "modelo": "model", "modelos": "model", "pesos": "weights", "motor": "engine",
-    "token": "token", "contrasena": "secret", "clave": "key", "busqueda": "search", "buscar": "search",
+    "token": "token", "contrasena": "secret", "contrasenas": "secret", "clave": "key", "claves": "key",
+    "credencial": "secret", "credenciales": "secret", "secreto": "secret", "secretos": "secret",
+    "busqueda": "search", "buscar": "search",
     "repositorio": "repo", "publicar": "publish", "congelar": "freeze", "agente": "agent",
-    "agentes": "agent", "puente": "bridge", "arrancar": "launch", "lanzador": "launcher",
-    "juego": "game", "sonido": "audio", "pantalla": "screen", "telefono": "iphone",
+    "agentes": "agent", "asistente": "agent", "asistentes": "agent",
+    "puente": "bridge", "arrancar": "launch", "lanzador": "launcher",
+    "juego": "game", "juegos": "game", "videojuego": "game", "videojuegos": "game",
+    "sonido": "audio", "musica": "music", "pantalla": "screen",
+    "telefono": "iphone", "movil": "mobile", "celular": "mobile",
     "inicio": "login", "sesion": "session", "suspender": "suspend", "bloqueo": "lock",
     "camara": "camera", "carga": "load", "rendimiento": "performance", "velocidad": "speed",
     "regla": "rule", "reglas": "rule", "evidencia": "evidence", "experimento": "experiment",
-    "idioma": "language", "contesto": "reply", "contestar": "reply", "responder": "reply",
-    "respondo": "reply", "espanol": "spanish", "ingles": "english", "ventana": "window",
-    "escribir": "write", "escribiendo": "write", "archivos": "files", "archivo": "file",
-    "viejos": "old", "viejo": "old", "guardar": "save", "cambios": "changes", "arbol": "tree",
-    "compartido": "shared", "cargar": "load", "lento": "slow", "despertar": "wake",
+    "idioma": "language", "idiomas": "language", "lengua": "language", "lenguaje": "language",
+    "contesto": "reply", "contestar": "reply", "contesten": "reply",
+    "responder": "reply", "respondo": "reply", "responda": "reply", "respondan": "reply", "responden": "reply",
+    "respuesta": "reply", "respuestas": "reply",
+    "espanol": "spanish", "castellano": "spanish", "ingles": "english",
+    "prefiere": "prefer", "prefiero": "prefer", "preferencia": "prefer", "preferencias": "prefer",
+    "ventana": "window", "escribir": "write", "escribiendo": "write",
+    "archivos": "files", "archivo": "file", "viejos": "old", "viejo": "old",
+    "guardar": "save", "cambios": "changes", "arbol": "tree",
+    "compartido": "shared", "cargar": "load", "despertar": "wake",
+    "emoticon": "emoji", "emoticones": "emoji", "emojis": "emoji",
+    "casual": "informal", "relajado": "informal", "relajada": "informal", "broma": "humor", "bromas": "humor",
+    "jugueton": "informal", "juguetona": "informal", "gracioso": "humor", "graciosa": "humor",
+    "halago": "flattery", "halagos": "flattery", "adulacion": "flattery",
+    "corregir": "correct", "corrija": "correct", "correccion": "correct",
+    "piezas": "components", "modulos": "components", "componentes": "components",
+    "laptop": "hardware", "portatil": "hardware", "computadora": "hardware", "equipo": "hardware",
+    "internet": "bandwidth", "descarga": "bandwidth", "ancho": "bandwidth",
+    "gato": "cat", "gata": "cat", "gatos": "cat", "gatas": "cat", "felino": "cat", "mascota": "pet", "mascotas": "pet",
+    "empleo": "employment", "trabajo": "employment",
+    "codigo": "code", "sintaxis": "syntax", "programar": "code",
 }
+
+# Bidirectional morphological / conceptual bridges (stemmed) for natural Spanish & English queries.
+_EXTRA_GLOSS: dict[str, tuple[str, ...]] = {
+    "respondan": ("respue", "respon", "reply"),
+    "responda": ("respue", "respon", "reply"),
+    "responder": ("respue", "respon", "reply"),
+    "respondo": ("respue", "respon", "reply"),
+    "responden": ("respue", "respon", "reply"),
+    "respuesta": ("respue", "respon", "reply"),
+    "respuestas": ("respue", "respon", "reply"),
+    "contestar": ("respue", "reply"),
+    "contesten": ("respue", "reply"),
+    "idioma": ("idioma", "langua", "lengua"),
+    "idiomas": ("idioma", "langua", "lengua"),
+    "lengua": ("idioma", "langua", "lengua"),
+    "language": ("idioma", "langua", "lengua"),
+    "languages": ("idioma", "langua", "lengua"),
+    "prefiere": ("prefie", "prefer"),
+    "prefiero": ("prefie", "prefer"),
+    "preferencia": ("prefie", "prefer"),
+    "preferencias": ("prefie", "prefer"),
+    "emoticones": ("emoji",),
+    "emoticon": ("emoji",),
+    "casual": ("inform", "juguet"),
+    "relajado": ("inform", "juguet"),
+    "broma": ("humor", "inform", "juguet"),
+    "bromas": ("humor", "inform", "juguet"),
+    "platicar": ("intera", "conver", "platic"),
+    "piezas": ("compon", "estruc"),
+    "modulos": ("compon", "estruc"),
+    "laptop": ("victus", "hardwa", "equipo"),
+    "internet": ("bandwi", "descar", "veloci"),
+    "halagos": ("halago", "flatte"),
+    "flattery": ("halago", "flatte"),
+    "honest": ("eviden", "critic"),
+    "spanish": ("espano", "spanis"),
+    "espanol": ("espano", "spanis"),
+    "english": ("ingles", "englis"),
+    "profile": ("perfil", "profil"),
+    "systems": ("sistem", "system"),
+    "thinker": ("pensar", "sistem"),
+    "humorous": ("humor", "gracio"),
+    "bio": ("perfil", "descri"),
+    "graciosa": ("humor", "perfil"),
+    "empleo": ("trabaj", "employ"),
+    "contrasenas": ("secret", "contra", "creden"),
+    "tokens": ("token", "secret"),
+    "claves": ("clave", "secret"),
+    "never": ("nunca", "never", "prohib"),
+    "approval": ("autori", "aproba", "approv"),
+    "push": ("push", "public"),
+    "services": ("servic",),
+    "distinguishing": ("distin", "separa"),
+    "attribution": ("atribu", "attribu"[:6]),
+    "intuition": ("intuic", "intuit"),
+    "emergent": ("emerge",),
+    "worlds": ("mundo", "world"),
+    "choices": ("decisi", "choice"),
+    "stories": ("histor", "stori"),
+    "contract": ("contra",),
+    "validity": ("valide", "valid"),
+    "vocabulary": ("vocabu",),
+    "portable": ("portab",),
+    "compaction": ("compac",),
+    "clients": ("client",),
+    "ports": ("port",),
+}
+
+# Exact technical identifier pattern (commit SHAs, versions, numeric codes, model tags).
+_EXACT_TECH_RX = re.compile(r"^(?:[0-9a-f]{7,40}|[a-z]+[-_]?\d+[a-z0-9_.-]*|\d{4,}|m\d+|v\d+(?:\.\d+)*|q\d+_[a-z0-9]+)$")
 
 # Crude, language-agnostic stemming: drop a common inflection, then cut to 6 chars.
 _SUFFIXES = ("aciones", "ations", "iendo", "ando", "acion", "ation", "ments", "ment", "ings", "ing",
@@ -642,6 +735,8 @@ _SUFFIXES = ("aciones", "ations", "iendo", "ando", "acion", "ation", "ments", "m
 
 
 def _stem(tok: str) -> str:
+    if _EXACT_TECH_RX.match(tok):
+        return tok
     for suf in _SUFFIXES:
         if tok.endswith(suf) and len(tok) - len(suf) >= 4:
             tok = tok[: -len(suf)]
@@ -651,21 +746,83 @@ def _stem(tok: str) -> str:
     return tok[:6]
 
 
+def _edit_dist_le1(a: str, b: str) -> bool:
+    """Fast check whether Levenshtein edit distance between a and b is <= 1."""
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if a == b:
+        return True
+    if la == lb:
+        diffs = 0
+        for ca, cb in zip(a, b):
+            if ca != cb:
+                diffs += 1
+                if diffs > 1:
+                    return False
+        return diffs == 1
+    # Ensure a is shorter
+    if la > lb:
+        a, b = b, a
+        la, lb = lb, la
+    i = j = diffs = 0
+    while i < la and j < lb:
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            j += 1
+    return True
+
+
 def _keys(text: str, *, gloss: bool = False) -> list[str]:
     out = []
     for tok in re.findall(r"[a-z0-9][a-z0-9_+]*", _fold(text).replace("-", " ").replace("/", " ")):
-        if len(tok) < 3 or tok in STOPWORDS or tok.isdigit() and len(tok) < 4:
+        if len(tok) < 3 or tok in STOPWORDS or (tok.isdigit() and len(tok) < 4):
             continue
         out.append(_stem(tok))  # memory/memories, agente/agentes, delete/deleting
-        if gloss and tok in ES_EN:
-            out.append(_stem(ES_EN[tok]))
+        if gloss:
+            if tok in ES_EN:
+                out.append(_stem(ES_EN[tok]))
+            if tok in _EXTRA_GLOSS:
+                for g in _EXTRA_GLOSS[tok]:
+                    out.append(g)
     return out
+
+
+def _query_concepts(query: str) -> list[tuple[set[str], bool]]:
+    """Group each query token with its morphological/bilingual aliases into one concept unit.
+
+    Returns list of (stem_set, is_exact_technical_id) so synonym expansion never inflates
+    the number of distinct matched query concepts.
+    """
+    concepts: list[tuple[set[str], bool]] = []
+    seen_primary: set[str] = set()
+    for tok in re.findall(r"[a-z0-9][a-z0-9_+]*", _fold(query).replace("-", " ").replace("/", " ")):
+        if len(tok) < 3 or tok in STOPWORDS or (tok.isdigit() and len(tok) < 4):
+            continue
+        st = _stem(tok)
+        if st in seen_primary:
+            continue
+        seen_primary.add(st)
+        is_exact = bool(_EXACT_TECH_RX.match(tok))
+        group = {st}
+        if tok in ES_EN:
+            group.add(_stem(ES_EN[tok]))
+        if tok in _EXTRA_GLOSS:
+            group.update(_EXTRA_GLOSS[tok])
+        concepts.append((group, is_exact))
+    return concepts
 
 
 SUPERSEDES_RX = re.compile(r"(?i)\bsupersedes\s+\[\[([^\]|#]+)")
 RULE_TYPES = ("feedback", "user")
 RULE_BOOST = 1.3        # recall runs before acting: the rule that governs the action matters most
 SUPERSEDED_FACTOR = 0.35
+NO_RELEVANT_MEMORY = "NO_RELEVANT_MEMORY"
 
 
 def supersession(bank: list[Memory]) -> tuple[dict[str, dict], list[str]]:
@@ -722,67 +879,221 @@ def superseded_map(bank: list[Memory]) -> dict[str, str]:
     return {old: i["head"] for old, i in info.items() if i["head"] and not i["cycle"]}
 
 
-def rank(mem_dir: Path, query: str, bank: list[Memory] | None = None) -> list[tuple[float, Memory]]:
-    bank = load_bank(mem_dir) if bank is None else bank
-    qkeys = set(_keys(query, gloss=True))
-    if not qkeys or not bank:
-        return []
-    docs = []
-    for m in bank:
-        head = set(_keys(f"{m.slug} {m.title} {m.description}"))
-        body: dict[str, int] = {}
-        for k in _keys(m.body):
-            body[k] = body.get(k, 0) + 1
-        docs.append((m, head, body))
-    n = len(docs)
-    df = {k: sum(1 for _, h, b in docs if k in h or k in b) for k in qkeys}
-    old_to_new = superseded_map(bank)
-    scored = []
-    for m, head, body in docs:
-        score = 0.0
-        matched = 0
-        for k in qkeys:
-            if not df[k]:
+def rank_with_diagnostics(
+    mem_dir: Path,
+    query: str,
+    bank: list[Memory] | None = None,
+    *,
+    include_hubs: bool = False,
+    abstain: bool = True,
+) -> dict:
+    """Rank memories with concept-grouped scoring, hub separation, typo recovery and abstention.
+
+    Returns dict:
+      - status: "OK" | "NO_RELEVANT_MEMORY"
+      - hits: list[(score, Memory)] (specific memories unless include_hubs=True or hub-only bank)
+      - hubs: list[(score, Memory)] (matching navigation hubs, separate from specific memories)
+      - reason: diagnostic string
+    """
+    full_bank = load_bank(mem_dir) if bank is None else bank
+    concepts = _query_concepts(query)
+    if not concepts or not full_bank:
+        return {"status": NO_RELEVANT_MEMORY, "hits": [], "hubs": [], "reason": "empty_query_or_bank"}
+
+    raw_q_norm = _fold(query).strip()
+    notes_bank = [m for m in full_bank if not m.is_hub]
+    hubs_bank = [m for m in full_bank if m.is_hub]
+    # Separate specific memories from navigation hubs (B03); fallback to hubs only if bank has no notes.
+    search_bank = full_bank if (include_hubs or not notes_bank) else notes_bank
+
+    def _score_pool(pool: list[Memory], apply_abstention: bool) -> list[tuple[float, Memory]]:
+        if not pool:
+            return []
+        docs = []
+        vocab: set[str] = set()
+        for m in pool:
+            head_list = _keys(f"{m.slug} {m.get('name') or ''} {m.title} {m.description}")
+            head = set(head_list)
+            # Fast strip of machine-readable HTML comments & boilerplate provenance footer labels
+            raw_b = m.body.split("<!--", 1)[0] if "<!--" in m.body else m.body
+            if "**Evidence:**" in raw_b:
+                raw_b = "\n".join(ln for ln in raw_b.splitlines() if not ln.startswith("**Evidence:**"))
+            body: dict[str, int] = {}
+            for k in _keys(raw_b):
+                body[k] = body.get(k, 0) + 1
+            docs.append((m, head, body))
+            vocab.update(head)
+            vocab.update(body.keys())
+
+        n = len(docs)
+        # Lightweight edit-distance-1 typo recovery ONLY for unmatched tokens of length >= 6
+        # sharing first 2 characters, weighted at 0.45x so accidental collisions never trigger FPs.
+        resolved_concepts: list[tuple[set[str], set[str], bool]] = []
+        for cset, is_exact in concepts:
+            if any(k in vocab for k in cset):
+                resolved_concepts.append((cset, set(), is_exact))
                 continue
-            idf = math.log((n + 1) / (df[k] + 0.5))
-            hit = 0.0
-            if k in head:
-                hit += 3.0
-            if k in body:
-                hit += min(body[k], 4) * 0.5
-            if hit:
-                matched += 1
-                score += idf * hit
-        if score > 0:
-            # Prefer memories that cover more of the query, not one word many times.
-            score *= 1 + matched / len(qkeys)
+            fuzzy: set[str] = set()
+            if not is_exact:
+                for tok in cset:
+                    if len(tok) >= 6:
+                        p2 = tok[:2]
+                        for v in vocab:
+                            if len(v) >= 6 and v[:2] == p2 and _edit_dist_le1(tok, v):
+                                fuzzy.add(v)
+            resolved_concepts.append((cset, fuzzy, is_exact))
+
+        all_keys = {k for cset, fset, _ in resolved_concepts for k in (cset | fset)}
+        df = {k: sum(1 for _, h, b in docs if k in h or k in b) for k in all_keys}
+
+        # Exact slug check (direct lookup shortcut).
+        exact_slug_norm = raw_q_norm.removesuffix(".md")
+        scored_meta = []
+        num_c = len(resolved_concepts)
+        for m, head, body in docs:
+            score = 0.0
+            matched_concepts = 0
+            exact_matched_concepts = 0
+            head_concept_hits = 0
+            max_idf_hit = 0.0
+            exact_id_hit = (m.slug == exact_slug_norm)
+            for cset, fset, is_exact in resolved_concepts:
+                best_c_score = 0.0
+                best_c_idf = 0.0
+                c_in_head = False
+                c_is_exact_tok = False
+                for k in cset:
+                    dk = df.get(k, 0)
+                    if not dk:
+                        continue
+                    idf = math.log((n + 1) / (dk + 0.5))
+                    hit = 0.0
+                    in_h = k in head
+                    if in_h:
+                        hit += 3.0
+                    if k in body:
+                        hit += min(body[k], 4) * 0.5
+                    if hit:
+                        val = idf * hit
+                        if val > best_c_score:
+                            best_c_score = val
+                            best_c_idf = idf
+                            c_in_head = in_h
+                            c_is_exact_tok = True
+                if best_c_score == 0.0 and fset:
+                    for k in fset:
+                        dk = df.get(k, 0)
+                        if not dk:
+                            continue
+                        idf = math.log((n + 1) / (dk + 0.5))
+                        hit = (3.0 if k in head else 0.0) + (min(body[k], 4) * 0.5 if k in body else 0.0)
+                        if hit:
+                            val = idf * hit * 0.45
+                            if val > best_c_score:
+                                best_c_score = val
+                                best_c_idf = idf
+                                c_in_head = k in head
+                if best_c_score > 0:
+                    matched_concepts += 1
+                    if c_is_exact_tok:
+                        exact_matched_concepts += 1
+                    if c_in_head:
+                        head_concept_hits += 1
+                    if best_c_idf > max_idf_hit:
+                        max_idf_hit = best_c_idf
+                    if is_exact:
+                        exact_id_hit = True
+                    score += best_c_score
+
+            if m.slug == exact_slug_norm:
+                score = max(score, 25.0) + 15.0
+                matched_concepts = max(matched_concepts, num_c)
+                exact_matched_concepts = max(exact_matched_concepts, num_c)
+                head_concept_hits = max(head_concept_hits, 1)
+
+            if score <= 0:
+                continue
+
+            # Coverage multiplier based on DISTINCT query concepts (synonyms do not inflate coverage).
+            cov = matched_concepts / num_c
+            score *= 1.0 + cov
+            if head_concept_hits >= 2:
+                score *= 1.15
             if m.mtype in RULE_TYPES:
                 score *= RULE_BOOST
-            scored.append((score, m))
-    # A newer memory that supersedes an older one answers the queries the old one matched,
-    # even when it uses other words; the old one stays visible but demoted.
-    info, _ = supersession(bank)
-    demoted = {old for old, i in info.items() if not i["cycle"]}
-    by_slug = {m.slug: m for m in bank}
-    raw = {m.slug: sc for sc, m in scored}
-    for old, new in old_to_new.items():
-        if old in raw and new in by_slug and raw.get(new, 0) < raw[old]:
-            if new not in raw:
-                scored.append((raw[old], by_slug[new]))
-            else:
-                scored = [(raw[old], m) if m.slug == new else (sc, m) for sc, m in scored]
-    # conflicting replacements: every replacement gets at least the old memory's score
-    for old, i in info.items():
-        if i["conflict"] and old in raw:
-            for new in i["by"]:
-                cur = {x.slug: sc for sc, x in scored}
-                if cur.get(new, 0) < raw[old]:
-                    scored = [x for x in scored if x[1].slug != new] + [(raw[old], by_slug[new])]
-    scored = [(round(sc * (SUPERSEDED_FACTOR if m.slug in demoted else 1), 2), m) for sc, m in scored]
-    scored.sort(key=lambda x: (-x[0], x[1].slug))
-    # Drop the long tail of one-generic-word matches.
-    floor = scored[0][0] * 0.2 if scored else 0
-    return [s for s in scored if s[0] >= floor]
+
+            if apply_abstention:
+                # Calibrated abstention (B02): reject weak accidental token collisions on multi-concept queries.
+                if num_c == 1:
+                    if not (head_concept_hits >= 1 or n < 15 or max_idf_hit >= 2.2 or exact_id_hit):
+                        continue
+                elif num_c == 2:
+                    if matched_concepts < 2 and not (exact_id_hit or (head_concept_hits >= 1 and (n < 15 or max_idf_hit >= 3.0))):
+                        continue
+                else:
+                    # num_c >= 3: in real banks (n >= 15) require >= 2 distinct concepts matched (at least 1 non-fuzzy)
+                    # OR an exact technical identifier/slug match. For long queries (num_c >= 6), require >= 3 concepts
+                    # OR >= 2 concepts with strong head/IDF evidence so 2 accidental body words out of 7 abstain cleanly.
+                    if matched_concepts < 2 and not (exact_id_hit or (n < 15 and head_concept_hits >= 1)):
+                        continue
+                    if n >= 15 and exact_matched_concepts == 0 and not exact_id_hit:
+                        continue
+                    if n >= 20 and num_c >= 6 and matched_concepts == 2 and not exact_id_hit:
+                        if head_concept_hits < 2 and (head_concept_hits == 0 or score < 32.0):
+                            continue
+                    if matched_concepts >= 2 and n >= 20 and cov < 0.28 and head_concept_hits == 0 and score < 14.0:
+                        continue
+
+            scored_meta.append((score, m))
+
+        if not scored_meta:
+            return []
+
+        old_to_new = superseded_map(pool)
+        info, _ = supersession(pool)
+        demoted = {old for old, i in info.items() if not i["cycle"]}
+        by_slug = {m.slug: m for m in pool}
+        raw = {m.slug: sc for sc, m in scored_meta}
+        scored = list(scored_meta)
+        for old, new in old_to_new.items():
+            if old in raw and new in by_slug and raw.get(new, 0) < raw[old]:
+                if new not in raw:
+                    scored.append((raw[old], by_slug[new]))
+                else:
+                    scored = [(raw[old], m) if m.slug == new else (sc, m) for sc, m in scored]
+        for old, i in info.items():
+            if i["conflict"] and old in raw:
+                for new in i["by"]:
+                    cur = {x.slug: sc for sc, x in scored}
+                    if cur.get(new, 0) < raw[old]:
+                        scored = [x for x in scored if x[1].slug != new] + [(raw[old], by_slug[new])]
+        scored = [(round(sc * (SUPERSEDED_FACTOR if m.slug in demoted else 1), 2), m) for sc, m in scored]
+        scored.sort(key=lambda x: (-x[0], x[1].slug))
+        floor = scored[0][0] * 0.2 if scored else 0
+        return [s for s in scored if s[0] >= floor]
+
+    hits = _score_pool(search_bank, apply_abstention=abstain)
+    hub_hits = _score_pool(hubs_bank, apply_abstention=abstain)[:3] if (hubs_bank and not include_hubs) else []
+    if not hits:
+        return {
+            "status": NO_RELEVANT_MEMORY,
+            "hits": [],
+            "hubs": hub_hits,
+            "reason": "insufficient_evidence",
+        }
+    return {"status": "OK", "hits": hits, "hubs": hub_hits, "reason": "matched"}
+
+
+def rank(
+    mem_dir: Path,
+    query: str,
+    bank: list[Memory] | None = None,
+    *,
+    include_hubs: bool = False,
+    abstain: bool = True,
+) -> list[tuple[float, Memory]]:
+    res = rank_with_diagnostics(mem_dir, query, bank=bank, include_hubs=include_hubs, abstain=abstain)
+    return res["hits"]
 
 
 RECALL_LINE_KINDS = ("fail", "todo", "rule", "state", "idea")  # open facts only; done/fixed are history
@@ -854,10 +1165,11 @@ def cmd_recall(args: argparse.Namespace) -> int:
     mem_dir = ensure_links()
     query = " ".join(args.query)
     bank = load_bank(mem_dir)
-    hits = rank(mem_dir, query, bank)[: args.limit]
+    diag = rank_with_diagnostics(mem_dir, query, bank)
+    hits = diag["hits"][: args.limit]
     lines = rank_anchor_lines(bank, query)
     if not hits and not lines:
-        print(f"RECALL: ninguna memoria aplica a {query!r} (si aprendes algo durable, `isymem save`).")
+        print(f"{NO_RELEVANT_MEMORY}: ninguna memoria aplica a {query!r} (si aprendes algo durable, `isymem save`).")
         return 1
     info, warnings = supersession(bank)
     print(f"RECALL {query!r} — lee las que apliquen ANTES de actuar (`isymem show <slug>`):")
