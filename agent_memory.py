@@ -2001,6 +2001,11 @@ def main() -> int:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import isymem_hive  # noqa: PLC0415
         return isymem_hive.main(argv[1:])
+    if argv and argv[0] == "personal":
+        # Personal Context layer (ISyPC) lives next to this file.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import isypc  # noqa: PLC0415
+        return isypc.main(argv[1:])
     ap = build_parser()
     subcommands = {a for act in ap._subparsers._group_actions for a in act.choices}  # type: ignore[union-attr]
     if argv and argv[0] not in subcommands and argv[0] not in ("-h", "--help"):
