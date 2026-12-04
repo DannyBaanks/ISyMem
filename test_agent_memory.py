@@ -28,7 +28,7 @@ class IsymemTest(unittest.TestCase):
         self.home = base / "home"
         self.home.mkdir()
         self.env = {**os.environ, "ISYMEM_DIR": str(self.mem), "ISYMEM_STATE_DIR": str(self.state),
-                    "HOME": str(self.home), "ISYMEM_AUTHOR": "test_agent"}
+                    "HOME": str(self.home), "ISYMEM_AUTHOR": "test_agent", "PYTHONDONTWRITEBYTECODE": "1"}
         self.env.pop("ISYMEM_SYNC_TARGETS", None)
 
     def tearDown(self):
@@ -180,7 +180,7 @@ class IsymemTest(unittest.TestCase):
         # Run a copy outside any project so the "tools/ inside a repo" default does not apply.
         lone = self.home / "lone" / "agent_memory.py"
         lone.parent.mkdir()
-        lone.write_text(TOOL.read_text())
+        self._copy_tool(lone)
         p = subprocess.run([sys.executable, str(lone), "list"], capture_output=True, text=True, env=env)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("no memory bank configured", p.stderr)
@@ -277,8 +277,16 @@ class IsymemTest(unittest.TestCase):
         """A copy of the tool outside any project: the 'repo holding this file' fallback cannot apply."""
         lone = self.home / "lone" / "agent_memory.py"
         lone.parent.mkdir(exist_ok=True)
-        lone.write_text(TOOL.read_text(encoding="utf-8"))
+        self._copy_tool(lone)
         return lone
+
+    @staticmethod
+    def _copy_tool(destination: Path) -> None:
+        """Copy the CLI and its sibling platform adapters as one runnable unit."""
+        destination.write_text(TOOL.read_text(encoding="utf-8"), encoding="utf-8")
+        for name in ("isy_lock.py", "isy_proc.py", "isy_secure.py", "isy_signals.py"):
+            source = TOOL.parent / name
+            (destination.parent / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
 
     def _cfg_env(self, cfg: Path, project_root=None) -> dict:
         env = {k: v for k, v in self.env.items() if k != "ISYMEM_DIR"}
@@ -337,7 +345,7 @@ class IsymemTest(unittest.TestCase):
         repo = self.home / "repo-without-bank"
         (repo / "tools").mkdir(parents=True)
         tool = repo / "tools" / "agent_memory.py"
-        tool.write_text(TOOL.read_text(encoding="utf-8"))
+        self._copy_tool(tool)
         cfg = self.home / "cfg-none"  # does not exist at all
         env = self._cfg_env(cfg)
         p = subprocess.run([sys.executable, str(tool), "list"], capture_output=True, text=True,

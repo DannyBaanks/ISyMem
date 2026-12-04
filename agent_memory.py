@@ -35,7 +35,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import math
@@ -49,7 +48,12 @@ import time
 import unicodedata
 from pathlib import Path
 
-HOME = Path.home()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from isy_lock import exclusive_lock, release_lock  # noqa: E402
+
+# CrossPlatform-Parity: HOME is honoured on every OS. Path.home() on Windows
+# reads USERPROFILE only, which silently ignores an explicit HOME override.
+HOME = Path(__import__("isy_proc", fromlist=["proc_home"]).proc_home())
 CONFIG_DIR = Path(os.environ.get("ISYMEM_CONFIG_DIR") or HOME / ".config" / "isyco-memory")
 
 
@@ -255,11 +259,11 @@ def bank_lock():
     """Serialize writers from all TUIs (read-modify-write of MEMORY.md)."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with open(STATE_DIR / "lock", "a+") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        exclusive_lock(fh)
         try:
             yield
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            release_lock(fh)
 
 
 def utc_now() -> dt.datetime:
