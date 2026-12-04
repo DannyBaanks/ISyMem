@@ -6,9 +6,8 @@ Contract:
 
 Adapters:
   * POSIX: ``os.kill(pid, signal.SIGKILL)``.
-  * Windows: no SIGKILL; the equivalent is ``TerminateProcess``, reached with
-    ``signal.CTRL_BREAK_EVENT`` where available and otherwise the ``taskkill``
-    builtin, so the guarantee ("dies without cleanup") is preserved.
+  * Windows: no SIGKILL; ``taskkill /F`` uses ``TerminateProcess`` semantics,
+    preserving the guarantee ("dies without cleanup").
 
 Kept as its own module so the product keeps one behaviour and the system
 specifics stay isolated, with no duplicated product logic.
@@ -30,15 +29,18 @@ def kill_signal(pid: int) -> None:
     if sys.platform != "win32":
         os.kill(pid, SIGKILL)
         return
-    if hasattr(signal, "CTRL_BREAK_EVENT"):
-        # Signal only processes sharing this console group; fall back to
-        # TerminateProcess semantics when it does not apply.
-        try:
-            os.kill(pid, getattr(signal, "CTRL_BREAK_EVENT", 1))
-            return
-        except OSError:
-            pass
-    os.system(f"taskkill /PID {pid} /T /F >NUL 2>&1")
+    # CTRL_BREAK_EVENT is cooperative and can run cleanup handlers; it is not
+    # equivalent to SIGKILL. taskkill /F uses TerminateProcess semantics.
+    import subprocess
+
+    result = subprocess.run(
+        ["taskkill", "/PID", str(pid), "/T", "/F"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise OSError(result.stderr.strip() or f"taskkill failed for pid {pid}")
 
 
 def send_kill(proc) -> None:

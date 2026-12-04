@@ -170,8 +170,7 @@ def ensure_dir(path: Path) -> Path:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         fsync_dir(path.parent)
     if sys.platform == "win32":
-        with contextlib.suppress(Exception):
-            isy_secure.harden_dir(path)
+        isy_secure.harden_dir(path)
     else:
         with contextlib.suppress(OSError):
             os.chmod(path, 0o700)
@@ -270,7 +269,7 @@ def db() -> sqlite3.Connection:
             c.execute("INSERT INTO meta VALUES('protocol', ?)", (PROTOCOL,))
     for suffix in ("", "-wal", "-shm"):
         if sys.platform == "win32":
-            with contextlib.suppress(Exception):
+            if Path(path + suffix).exists():
                 isy_secure.harden_file(path + suffix)
         else:
             with contextlib.suppress(OSError):
@@ -1956,10 +1955,10 @@ def cmd_install(a) -> int:
             raise HiveError(f"hive: {path} is not a JSON object; not touching it")
         return raw, data
 
-    lock_fd = None
+    lock_fh = None
     if not a.dry_run:
-        lock_fd = os.open(path.with_name(f".{path.name}.isymem.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-        _lock.exclusive_lock(os.fdopen(lock_fd, "a+"))
+        lock_fh = open(path.with_name(f".{path.name}.isymem.lock"), "a+")
+        _lock.exclusive_lock(lock_fh)
     try:
         raw, data = snapshot()
         new = merge_hooks(data, a.undo)
@@ -2002,8 +2001,9 @@ def cmd_install(a) -> int:
         print(f"HIVE INSTALL claude {path}: {status}" + (f" (backup {backup.name})" if backup else ""))
         return 0
     finally:
-        if lock_fd is not None:
-            os.close(lock_fd)
+        if lock_fh is not None:
+            _lock.release_lock(lock_fh)
+            lock_fh.close()
 
 
 # ------------------------------------------------------------------ parser

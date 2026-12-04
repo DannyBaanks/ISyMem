@@ -203,3 +203,16 @@ else:
             if a:
                 names.append(_re.sub(r"(\.js|\.mjs|\.cjs|\.py|\.exe)$", "", Path(a.decode(errors="replace")).name.lower()))
         return names
+
+    def proc_uid() -> int:
+        """Return the current POSIX user id."""
+        import os
+
+        return os.getuid()
+
+    def proc_home() -> str:
+        """User home directory, honouring an explicit HOME first."""
+        import os
+        from pathlib import Path as _Path
+
+        return os.environ.get("HOME") or str(_Path.home())
