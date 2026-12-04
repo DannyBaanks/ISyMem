@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import secrets
 import select
 import socket
@@ -45,12 +46,19 @@ import sqlite3
 import struct
 import subprocess
 import sys
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+
+import isy_proc
+import isy_lock  # noqa: F401  (kept importable from the CLI for parity)
+import isy_secure
 import time
 from pathlib import Path
 
 PROTOCOL = "isymem.hive/1"
 SCHEMA_VERSION = 2
-HOME = Path.home()
+# CrossPlatform-Parity: HOME is honoured on every OS (Windows' Path.home()
+# ignores it), same contract in both files of the CLI.
+HOME = Path(isy_proc.proc_home())
 
 
 def _state_root() -> Path:
@@ -161,8 +169,12 @@ def ensure_dir(path: Path) -> Path:
     if not path.is_dir():
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         fsync_dir(path.parent)
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o700)
+    if sys.platform == "win32":
+        with contextlib.suppress(Exception):
+            isy_secure.harden_dir(path)
+    else:
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o700)
     return path
 
 
@@ -257,8 +269,12 @@ def db() -> sqlite3.Connection:
             c.execute("INSERT INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
             c.execute("INSERT INTO meta VALUES('protocol', ?)", (PROTOCOL,))
     for suffix in ("", "-wal", "-shm"):
-        with contextlib.suppress(OSError):
-            os.chmod(path + suffix, 0o600)
+        if sys.platform == "win32":
+            with contextlib.suppress(Exception):
+                isy_secure.harden_file(path + suffix)
+        else:
+            with contextlib.suppress(OSError):
+                os.chmod(path + suffix, 0o600)
     if new:
         fsync_dir(Path(path).parent)
     migrate_v1()
@@ -316,54 +332,31 @@ def load_config() -> dict:
 # ------------------------------------------------------------------ process identity
 
 def boot_id() -> str:
+    # CrossPlatform-Parity: same observable, native adapter per OS
+    # (Linux /proc sys, Windows registry under HKLM).
     try:
-        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    except OSError:
+        from isy_proc import proc_boot_id
+
+        return isy_proc.proc_boot_id()
+    except Exception:
         return ""
 
 
 def proc_starttime(pid: int) -> str | None:
-    """Kernel start time of `pid` (clock ticks since boot on Linux; lstart elsewhere). None = gone."""
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        if fields[0] in ("Z", "X"):  # exited, not yet reaped: dead for our purposes
-            return None
-        return fields[19]
-    except FileNotFoundError:
-        return None
-    except (OSError, IndexError):
-        pass
-    if Path("/proc/self/stat").exists():
-        return None
-    try:  # macOS / BSD
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
-        return out.stdout.strip() or None
-    except (OSError, subprocess.SubprocessError):
-        return None
+    """Kernel start time of `pid`; None = gone."""
+    return isy_proc.proc_starttime(pid)
 
 
 def proc_ppid(pid: int) -> int | None:
-    try:
-        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
-    except (OSError, IndexError, ValueError):
-        pass
-    try:
-        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
-        return int(out.stdout.strip())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+    return isy_proc.proc_ppid(pid)
 
 
 def proc_names(pid: int) -> list[str]:
-    try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-    except OSError:
-        return []
-    names = []
-    for a in raw[:2]:
-        if a:
-            names.append(re.sub(r"(\.js|\.mjs|\.cjs|\.py|\.exe)$", "", Path(a.decode(errors="replace")).name.lower()))
-    return names
+    return isy_proc.proc_names(pid)
+
+
+def _uid() -> int:
+    return isy_proc.proc_uid()
 
 
 def ancestors(start: int | None = None, depth: int = 16) -> list[int]:
@@ -454,7 +447,7 @@ def load_policy() -> tuple[str, dict | None, str | None, str | None]:
         import stat as _st
         if not _st.S_ISREG(st.st_mode):
             err = "policy is not a regular file"
-        elif st.st_uid not in (0, os.getuid()):
+        elif st.st_uid not in (0, _uid()):
             err = "policy is owned by another user"
         elif os.environ.get("ISYMEM_HIVE_POLICY_ROOT_ONLY") == "1" and st.st_uid != 0:
             err = "policy must be owned by root (ISYMEM_HIVE_POLICY_ROOT_ONLY=1)"
@@ -667,7 +660,7 @@ def cmd_join(a) -> int:
         else:
             token = secrets.token_hex(32)
             s = {"session_id": secrets.token_hex(16), "nick": _pick_nick(nick, sessions, None), "joined_at": t,
-                 "token_sha256": sha(token), "uid": os.getuid(), "left_at": None, "end_reason": None,
+                 "token_sha256": sha(token), "uid": _uid(), "left_at": None, "end_reason": None,
                  "bridge_id": None}
             created = True
         s.update({
@@ -1445,8 +1438,11 @@ def cmd_gc(a) -> int:
                     stats["archived_sessions"] += 1
     finally:
         con.execute("DETACH DATABASE arch")
-    with contextlib.suppress(OSError):
-        os.chmod(root() / "archive.db", 0o600)
+    with contextlib.suppress(Exception):
+        if sys.platform == "win32":
+            isy_secure.harden_file(root() / "archive.db")
+        else:
+            os.chmod(root() / "archive.db", 0o600)
     print("HIVE GC " + " ".join(f"{k}={v}" for k, v in stats.items()))
     return 0
 
@@ -1472,7 +1468,7 @@ def migrate_v1() -> None:
                 row.update(pid=proc.get("pid") or s.get("pid") or 0, starttime=proc.get("starttime") or "",
                            boot_id=proc.get("boot_id") or "", project=s.get("project") or "",
                            workspace=s.get("workspace") or "", harness=s.get("harness") or "unknown",
-                           lease_s=s.get("lease_s") or DEFAULT_LEASE, uid=s.get("uid", os.getuid()),
+                           lease_s=s.get("lease_s") or DEFAULT_LEASE, uid=s.get("uid", _uid()),
                            grant_mode="cooperative", status=s.get("status") or "active",
                            token_sha256=s.get("token_sha256") or "", joined_at=s.get("joined_at") or 0,
                            heartbeat_at=s.get("heartbeat_at") or 0, lease_expires_at=s.get("lease_expires_at") or 0)
@@ -1617,7 +1613,7 @@ def cmd_listen(a) -> int:
         srv.bind(str(path))
     finally:
         os.umask(old)
-    os.chmod(path, 0o600)
+    os.chmod(path, 0o600) if sys.platform != "win32" else isy_secure.harden_file(path)
     srv.listen(64)
     srv.setblocking(False)
     pidfd = None
@@ -1681,7 +1677,7 @@ def cmd_listen(a) -> int:
                     break
                 with conn:
                     conn.settimeout(1.0)
-                    if _peer_uid(conn) not in (None, os.getuid()):
+                    if _peer_uid(conn) not in (None, _uid()):
                         stats["refused"] += 1
                         continue
                     try:
@@ -1938,7 +1934,7 @@ def cmd_install(a) -> int:
       atomic swap, so a concurrent edit by another program aborts the install instead of being lost;
     - the original mode is kept, backups are 0600 and never overwritten; symlinks are followed.
     Never run automatically: the user decides which settings file to change."""
-    import fcntl
+    import isy_lock as _lock
     if a.harness != "claude":
         raise HiveError("hive: only `install claude` writes config. OpenCode/tmux/ISyCode: see docs/hive/INTEGRACION.md")
     path = Path(a.settings).expanduser() if a.settings else HOME / ".claude" / "settings.json"
@@ -1963,7 +1959,7 @@ def cmd_install(a) -> int:
     lock_fd = None
     if not a.dry_run:
         lock_fd = os.open(path.with_name(f".{path.name}.isymem.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        _lock.exclusive_lock(os.fdopen(lock_fd, "a+"))
     try:
         raw, data = snapshot()
         new = merge_hooks(data, a.undo)
