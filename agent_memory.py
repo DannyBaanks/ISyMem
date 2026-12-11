@@ -251,15 +251,21 @@ def display_dir(mem_dir: Path) -> Path:
 
 
 @contextlib.contextmanager
-def bank_lock():
-    """Serialize writers from all TUIs (read-modify-write of MEMORY.md)."""
+def bank_lock(mem_dir: Path | None = None):
+    """Serialize writers to the same bank, including clients using different state dirs."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    # Keep the state lock for older clients and for files shared via STATE_DIR.
     with open(STATE_DIR / "lock", "a+") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
+        # The directory inode is shared across aliases, survives atomic file replacements,
+        # and does not require another user's permission to create or write a lock file.
+        bank_fd = os.open(mem_dir if mem_dir is not None else resolve_mem_dir(),
+                          os.O_RDONLY | os.O_DIRECTORY)
         try:
+            fcntl.flock(bank_fd, fcntl.LOCK_EX)
             yield
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            os.close(bank_fd)  # Closing each descriptor releases its lock, also on errors.
 
 
 def utc_now() -> dt.datetime:
@@ -453,6 +459,7 @@ class Memory:
         self.slug = path.stem
         self.text = path.read_text(encoding="utf-8", errors="replace")
         self.fm, self.body = split_frontmatter(self.text)
+        self.visible_body = re.sub(r"<!--.*?(?:-->|\Z)", "", self.body, flags=re.DOTALL)
         self.title = title
 
     def get(self, key: str) -> str | None:
@@ -477,8 +484,7 @@ class Memory:
         return max(0, (utc_now() - self.modified()).days)
 
     def links(self) -> list[str]:
-        body = re.sub(r"<!--.*?-->", "", self.body, flags=re.DOTALL)  # format hints are not edges
-        return sorted(set(re.findall(r"\[\[([^\]|#]+)", body)))
+        return sorted(set(re.findall(r"\[\[([^\]|#]+)", self.visible_body)))
 
     @property
     def is_hub(self) -> bool:
@@ -839,7 +845,7 @@ def supersession(bank: list[Memory]) -> tuple[dict[str, dict], list[str]]:
     by: dict[str, list[str]] = {}
     warnings: list[str] = []
     for m in bank:
-        for old in SUPERSEDES_RX.findall(m.body):
+        for old in SUPERSEDES_RX.findall(m.visible_body):
             old = normalize_slug(old)
             if old == m.slug:
                 continue
@@ -879,6 +885,29 @@ def superseded_map(bank: list[Memory]) -> dict[str, str]:
     return {old: i["head"] for old, i in info.items() if i["head"] and not i["cycle"]}
 
 
+def _rank_replacements(scored: list[tuple[float, Memory]], bank: list[Memory]) -> list[tuple[float, Memory]]:
+    """Carry the strongest matching score through every known replacement before demoting history."""
+    info, _ = supersession(bank)
+    scores = {m.slug: score for score, m in scored}
+    pending = list(scores)
+    while pending:
+        slug = pending.pop()
+        edge = info.get(slug)
+        if not edge or edge["cycle"]:
+            continue
+        for replacement in edge["by"]:
+            if scores.get(replacement, 0) < scores[slug]:
+                scores[replacement] = scores[slug]
+                pending.append(replacement)
+    for slug, edge in info.items():
+        if slug in scores and not edge["cycle"]:
+            scores[slug] *= SUPERSEDED_FACTOR
+    ranked = [(round(scores[m.slug], 2), m) for m in bank if m.slug in scores]
+    ranked.sort(key=lambda row: (-row[0], row[1].slug))
+    floor = ranked[0][0] * 0.2 if ranked else 0
+    return [row for row in ranked if row[0] >= floor]
+
+
 def rank_with_diagnostics(
     mem_dir: Path,
     query: str,
@@ -914,8 +943,7 @@ def rank_with_diagnostics(
         for m in pool:
             head_list = _keys(f"{m.slug} {m.get('name') or ''} {m.title} {m.description}")
             head = set(head_list)
-            # Fast strip of machine-readable HTML comments & boilerplate provenance footer labels
-            raw_b = m.body.split("<!--", 1)[0] if "<!--" in m.body else m.body
+            raw_b = m.visible_body
             if "**Evidence:**" in raw_b:
                 raw_b = "\n".join(ln for ln in raw_b.splitlines() if not ln.startswith("**Evidence:**"))
             body: dict[str, int] = {}
@@ -1046,31 +1074,7 @@ def rank_with_diagnostics(
 
             scored_meta.append((score, m))
 
-        if not scored_meta:
-            return []
-
-        old_to_new = superseded_map(pool)
-        info, _ = supersession(pool)
-        demoted = {old for old, i in info.items() if not i["cycle"]}
-        by_slug = {m.slug: m for m in pool}
-        raw = {m.slug: sc for sc, m in scored_meta}
-        scored = list(scored_meta)
-        for old, new in old_to_new.items():
-            if old in raw and new in by_slug and raw.get(new, 0) < raw[old]:
-                if new not in raw:
-                    scored.append((raw[old], by_slug[new]))
-                else:
-                    scored = [(raw[old], m) if m.slug == new else (sc, m) for sc, m in scored]
-        for old, i in info.items():
-            if i["conflict"] and old in raw:
-                for new in i["by"]:
-                    cur = {x.slug: sc for sc, x in scored}
-                    if cur.get(new, 0) < raw[old]:
-                        scored = [x for x in scored if x[1].slug != new] + [(raw[old], by_slug[new])]
-        scored = [(round(sc * (SUPERSEDED_FACTOR if m.slug in demoted else 1), 2), m) for sc, m in scored]
-        scored.sort(key=lambda x: (-x[0], x[1].slug))
-        floor = scored[0][0] * 0.2 if scored else 0
-        return [s for s in scored if s[0] >= floor]
+        return _rank_replacements(scored_meta, pool)
 
     hits = _score_pool(search_bank, apply_abstention=abstain)
     hub_hits = _score_pool(hubs_bank, apply_abstention=abstain)[:3] if (hubs_bank and not include_hubs) else []
@@ -1101,15 +1105,19 @@ RECALL_MAX_LINES = 4
 DUP_JACCARD = 0.4
 
 
-def rank_anchor_lines(bank: list[Memory], query: str) -> list[tuple[float, str]]:
+def rank_anchor_lines(bank: list[Memory], query: str, info: dict[str, dict] | None = None) -> list[tuple[float, str]]:
     """Open anchor lines (one fact each) that match the query, so recall can show the fact itself
     instead of only the name of the hub that holds it."""
     qkeys = set(_keys(query, gloss=True))
     if not qkeys:
         return []
+    if info is None:
+        info, _ = supersession(bank)
     lines = []
     for m in bank:
-        for line in m.body.splitlines():
+        if m.slug in info and not info[m.slug]["cycle"]:
+            continue
+        for line in m.visible_body.splitlines():
             am = ANCHOR_RX.match(line)
             if am and am["kind"] in RECALL_LINE_KINDS:
                 lines.append((am, set(_keys(am["text"]))))
@@ -1136,7 +1144,7 @@ OBLIGATION_RX = re.compile(r"(?i)\b(must|never|always|do not|don't|required?|for
 
 def _obligation(m: Memory) -> bool:
     return bool(OBLIGATION_RX.search(m.description) or any(
-        ANCHOR_RX.match(line) and ANCHOR_RX.match(line)["kind"] == "rule" for line in m.body.splitlines()))
+        ANCHOR_RX.match(line) and ANCHOR_RX.match(line)["kind"] == "rule" for line in m.visible_body.splitlines()))
 
 
 def _similar(a: Memory, b: Memory) -> bool:
@@ -1154,8 +1162,8 @@ def _near_dup(a: Memory, b: Memory) -> bool:
         return False
     if a.mtype in RULE_TYPES or b.mtype in RULE_TYPES or _obligation(a) or _obligation(b):
         return False
-    if normalize_slug(b.slug) in {normalize_slug(x) for x in SUPERSEDES_RX.findall(a.body)} or \
-            normalize_slug(a.slug) in {normalize_slug(x) for x in SUPERSEDES_RX.findall(b.body)}:
+    if normalize_slug(b.slug) in {normalize_slug(x) for x in SUPERSEDES_RX.findall(a.visible_body)} or \
+            normalize_slug(a.slug) in {normalize_slug(x) for x in SUPERSEDES_RX.findall(b.visible_body)}:
         return False
     ka, kb = set(_keys(a.description)), set(_keys(b.description))
     return bool(ka and kb) and len(ka & kb) / len(ka | kb) >= DUP_JACCARD
@@ -1167,11 +1175,11 @@ def cmd_recall(args: argparse.Namespace) -> int:
     bank = load_bank(mem_dir)
     diag = rank_with_diagnostics(mem_dir, query, bank)
     hits = diag["hits"][: args.limit]
-    lines = rank_anchor_lines(bank, query)
+    info, warnings = supersession(bank)
+    lines = rank_anchor_lines(bank, query, info)
     if not hits and not lines:
         print(f"{NO_RELEVANT_MEMORY}: ninguna memoria aplica a {query!r} (si aprendes algo durable, `isymem save`).")
         return 1
-    info, warnings = supersession(bank)
     print(f"RECALL {query!r} — lee las que apliquen ANTES de actuar (`isymem show <slug>`):")
     shown: list[tuple[Memory, list[str]]] = []
     similar: dict[str, str] = {}
@@ -1281,7 +1289,7 @@ def cmd_save(args: argparse.Namespace) -> int:
         print(f"ERROR: --type must be one of {', '.join(VALID_TYPES)}", file=sys.stderr)
         return 2
 
-    with bank_lock():
+    with bank_lock(mem_dir):
         exists = target.is_file()
         if not exists and (not desc or not name):
             print("ERROR: a new memory needs --name and --desc.", file=sys.stderr)
@@ -1360,7 +1368,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
         return 2
     filename = f"{slug}.md"
     target = mem_dir / filename
-    with bank_lock():
+    with bank_lock(mem_dir):
         dest = None
         project = Memory(target).project if target.is_file() else GENERAL
         if target.is_file():
@@ -1636,7 +1644,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     if project == GENERAL:
         print("ERROR: las anclas van en un proyecto (isymem projects); una regla general es `isymem save`.", file=sys.stderr)
         return 2
-    with bank_lock():
+    with bank_lock(mem_dir):
         created = not (mem_dir / f"{HUB_PREFIX}{project}.md").is_file()
         hub_path = ensure_hub(mem_dir, project, author=args.author)
         bank = load_bank(mem_dir)
@@ -1661,7 +1669,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 def cmd_close(args: argparse.Namespace) -> int:
     mem_dir = ensure_links()
     aid = args.id.lstrip("#").lower()
-    with bank_lock():
+    with bank_lock(mem_dir):
         for m in load_bank(mem_dir):
             lines = m.text.split("\n")
             for i, line in enumerate(lines):
@@ -1696,7 +1704,7 @@ def cmd_hub(args: argparse.Namespace) -> int:
     if find_secrets(desc + args.name):
         print("REFUSED: looks like a secret.", file=sys.stderr)
         return 2
-    with bank_lock():
+    with bank_lock(mem_dir):
         hub_path = mem_dir / f"{HUB_PREFIX}{project}.md"
         if not hub_path.is_file():
             ensure_hub(mem_dir, project, name=args.name, desc=desc, author=args.author)
@@ -1759,7 +1767,7 @@ def cmd_graph(args: argparse.Namespace) -> int:
 def cmd_compact(args: argparse.Namespace) -> int:
     """Index = general rules + one line per project hub; project memories via their hub."""
     mem_dir = ensure_links()
-    with bank_lock():
+    with bank_lock(mem_dir):
         bank = load_bank(mem_dir)
         pm = project_map(bank)
         if not args.dry_run:
@@ -2003,7 +2011,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         backup_manifest = {"created_at": iso_now(), "backup_dir": str(backup_root), "files": backed_up}
         atomic_write(backup_root / "manifest.json", json.dumps(backup_manifest, indent=2) + "\n")
 
-        with bank_lock():
+        with bank_lock(mem_dir):
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             atomic_write(CANONICAL_RULE_PATH, rule_body() + "\n")
             block = render_inline_block(mem_dir, mode=args.mode or "compact")
@@ -2045,7 +2053,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
 
 def cmd_sync(_args: argparse.Namespace) -> int:
     mem_dir = ensure_links()
-    with bank_lock():
+    with bank_lock(mem_dir):
         block = render_inline_block(mem_dir)
         for label, path, inline in _all_setup_targets():
             if not inline:
