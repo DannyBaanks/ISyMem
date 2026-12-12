@@ -98,6 +98,85 @@ ROOT = _default_root()
 USER_NAME = os.environ.get("ISYMEM_USER") or CONFIG.get("user") or "the user"
 CLAUDE_MEM_DIR = claude_project_dir(ROOT) / "memory" if ROOT else None
 REPO_MEM_LINK = ROOT / "docs" / "agent" / "memory" if ROOT else None
+
+
+# ─── Destination contract (visibility ≠ persistence) ─────────────────────────
+# A note has two independent axes. VISIBILITY says who can discover it: only the
+# shared bank is read by other agents; agent/personal banks are private by design.
+# PERSISTENCE says whether it outlives the session: a note under a temp root is
+# ephemeral even when shared, and a private note in $HOME is still persistent.
+# Both are computed from canonical (realpath) paths, never from substrings.
+
+def _is_within(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
+
+
+def _ephemeral_roots() -> list[Path]:
+    import tempfile
+    roots = {tempfile.gettempdir(), "/tmp", "/var/tmp", "/dev/shm"}
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        roots.add(os.environ["XDG_RUNTIME_DIR"])
+    for extra in os.environ.get("ISYMEM_EPHEMERAL_DIRS", "").split(os.pathsep):
+        if extra.strip():
+            roots.add(extra.strip())
+    return [Path(os.path.realpath(r)) for r in roots]
+
+
+def destination_of(mem_dir: Path) -> dict:
+    """Deterministic receipt for a bank: visibility, persistence, and whether other agents can find it."""
+    real = Path(os.path.realpath(mem_dir))
+    shared = Path(os.path.realpath(REPO_MEM_LINK)) if REPO_MEM_LINK is not None else None
+    data_home = Path(os.path.realpath(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")))
+    if shared is not None and real == shared:
+        visibility = "shared"
+    elif _is_within(real, data_home / "isymem" / "agents"):
+        visibility = "agent_private"
+    elif _is_within(real, data_home / "isymem" / "personal"):
+        visibility = "personal_private"
+    else:
+        visibility = "private_custom"
+    ephemeral = any(_is_within(real, root) for root in _ephemeral_roots())
+    return {
+        "bank": str(real),
+        "visibility": visibility,
+        "persistence": "ephemeral" if ephemeral else "persistent",
+        "discoverable_by_others": visibility == "shared",
+    }
+
+
+def destination_gate(mem_dir: Path, args: argparse.Namespace, *, project_note: bool) -> tuple[int, dict]:
+    """Decide before writing. --destination shared|private is a hard contract (mismatch refuses, writes nothing).
+    Without it the write proceeds (backward compatible) but the warning is explicit and structured."""
+    dest = destination_of(mem_dir)
+    expected = getattr(args, "destination", None)
+    if expected == "shared" and dest["visibility"] != "shared":
+        print(f"REFUSED: DESTINATION_MISMATCH expected=shared actual={dest['visibility']} bank={dest['bank']}. "
+              "Nothing was written. Use the shared bank or pass --destination private.", file=sys.stderr)
+        return 3, dest
+    if expected == "private" and dest["visibility"] == "shared":
+        print(f"REFUSED: DESTINATION_MISMATCH expected=private actual=shared bank={dest['bank']}. Nothing was written.",
+              file=sys.stderr)
+        return 3, dest
+    if expected is None and project_note and dest["visibility"] != "shared":
+        print(f"WARN DESTINATION_NOT_SHARED: esta nota queda en {dest['visibility']} ({dest['bank']}); "
+              "otros agentes no podrán descubrirla. Para publicarla repite con --destination shared; "
+              "para dejarla privada pasa --destination private y se confirma el destino.", file=sys.stderr)
+    if dest["persistence"] == "ephemeral":
+        print(f"WARN DESTINATION_EPHEMERAL: el banco está en una ruta temporal ({dest['bank']}); "
+              "puede desaparecer al reiniciar. Usa el banco persistente.", file=sys.stderr)
+    return 0, dest
+
+
+def destination_receipt(dest: dict, *, indexed: str) -> str:
+    return (f"DESTINATION: visibility={dest['visibility']} persistence={dest['persistence']} "
+            f"discoverable_by_others={'yes' if dest['discoverable_by_others'] else 'no'} "
+            f"indexed={indexed} bank={dest['bank']}")
+
+
 CANONICAL_RULE_PATH = CONFIG_DIR / "agents.md"
 STATE_DIR = Path(
     os.environ.get("ISYMEM_STATE_DIR")
@@ -976,6 +1055,9 @@ def cmd_save(args: argparse.Namespace) -> int:
     if args.type and args.type not in VALID_TYPES:
         print(f"ERROR: --type must be one of {', '.join(VALID_TYPES)}", file=sys.stderr)
         return 2
+    gate, dest = destination_gate(mem_dir, args, project_note=(args.type or "project") == "project" or bool(args.project))
+    if gate:
+        return gate
 
     with bank_lock(mem_dir):
         exists = target.is_file()
@@ -1031,14 +1113,17 @@ def cmd_save(args: argparse.Namespace) -> int:
             # Reached through its project hub: keep it out of the always-loaded index.
             _write_index_entry(mem_dir, filename, None)
             bullet = f"(via {hub.name}; card: isymem {saved.project})"
+            indexed = "via-hub"
         else:
             _write_index_entry(mem_dir, filename, bullet)
+            indexed = "yes"
         refresh_hub_members(mem_dir, saved.project)
         synced = sync_inline_targets(mem_dir)
 
     print(f"MEMORY {'UPDATED' if exists else 'CREATED'}: {display_dir(mem_dir) / filename}"
           + (" (body replaced)" if exists and args.replace else " (update appended)" if exists and new_parts else ""))
     print(f"INDEX  ENTRY  : {bullet}")
+    print(destination_receipt(dest, indexed=indexed))
     if synced:
         print(f"SYNCED        : {', '.join(synced)}")
     if len(desc) > 200:
@@ -1332,6 +1417,9 @@ def cmd_add(args: argparse.Namespace) -> int:
     if project == GENERAL:
         print("ERROR: las anclas van en un proyecto (isymem projects); una regla general es `isymem save`.", file=sys.stderr)
         return 2
+    gate, dest = destination_gate(mem_dir, args, project_note=True)
+    if gate:
+        return gate
     with bank_lock(mem_dir):
         created = not (mem_dir / f"{HUB_PREFIX}{project}.md").is_file()
         hub_path = ensure_hub(mem_dir, project, author=args.author)
@@ -1349,6 +1437,7 @@ def cmd_add(args: argparse.Namespace) -> int:
         synced = sync_inline_targets(mem_dir) if created else []
     print(f"ADDED {line}")
     print(f"  en {display_dir(mem_dir) / hub_path.name}" + (" (hub nuevo)" if created else ""))
+    print(destination_receipt(dest, indexed="ledger"))
     if synced:
         print(f"SYNCED: {', '.join(synced)}")
     return 0
@@ -1747,6 +1836,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default="", type=str.lower,
                    help="Project this memory belongs to (has hub-<project>.md); omit for general rules")
     p.add_argument("--author", default="", help="Author id (default: $ISYMEM_AUTHOR or detected harness)")
+    p.add_argument("--destination", choices=("shared", "private"), default=None,
+                   help="Contract: shared = must land in the shared bank (refuses otherwise); private = must NOT be shared. "
+                        "Omit to keep the old behaviour, which warns with DESTINATION_NOT_SHARED.")
     p.set_defaults(fn=cmd_save)
 
     for name in ("archive", "remove"):
@@ -1782,6 +1874,8 @@ def build_parser() -> argparse.ArgumentParser:
         g.add_argument(f"--{k}", metavar="TEXT")
     p.add_argument("--link", default="", help="Related memory slug, stored as [[slug]]")
     p.add_argument("--author", default="")
+    p.add_argument("--destination", choices=("shared", "private"), default=None,
+                   help="Contract: shared = must land in the shared bank (refuses otherwise); private = must NOT be shared.")
     p.set_defaults(fn=cmd_add)
 
     p = sub.add_parser("close", help="Close an anchor: todo→done, fail→fixed")
