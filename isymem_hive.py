@@ -807,6 +807,8 @@ def cmd_revoke(a) -> int:
 
 def poke_listener(sid: str) -> None:
     """Tell a running listener to re-read its session (it exits if the session ended)."""
+    if not hasattr(socket, "AF_UNIX"):
+        return
     with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
         c.settimeout(NOTIFY_TIMEOUT)
         c.connect(str(sock_path(sid)))
