@@ -121,6 +121,20 @@ Garantías: `save` sobre un slug existente **agrega** (`--replace` reescribe, co
 lock (varios agentes a la vez no pierden líneas del índice). `save`/`add` rechazan texto con pinta de secreto
 (tokens, `sk-`, `ghp_`, `hf_`, claves privadas…). `archive` mueve, no borra.
 
+### Destino de una escritura (visibilidad ≠ persistencia)
+
+Cada `save`/`add` informa en `stderr` dónde queda la nota (`📍 Destino: …`): **visibilidad** (quién la puede
+descubrir: `shared` = banco compartido del proyecto, leído por otros agentes; `private` = banco del agente o
+personal) y **persistencia** (`persistent` o `ephemeral` si la ruta está bajo un directorio temporal). Privado no
+significa temporal. El recibo nunca cambia el resultado de la escritura ni el JSON de `stdout`.
+
+- `--destination shared|private` fija el contrato: si el banco real no coincide, **se rechaza y no se escribe nada**.
+- Sin `--destination`, una nota de proyecto que queda fuera del compartido emite `WARN DESTINATION_NOT_SHARED`
+  (la escritura sigue, por compatibilidad). Para publicarla, repite con `--destination shared`.
+- El compartido es `<ProjectRoot>/docs/agent/memory` (`ISYMEM_PROJECT_ROOT`); un `ISYMEM_DIR` arbitrario se
+  clasifica como `private_custom`, nunca como compartido.
+- Con `save` no se promociona nada automáticamente: una nota privada sigue privada hasta que alguien la guarde en el compartido.
+
 ## Instalación y configuración
 
 ```bash
