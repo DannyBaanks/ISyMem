@@ -199,7 +199,10 @@ def canon(obj) -> str:
 
 # ------------------------------------------------------------------ storage (SQLite, WAL)
 
-SCHEMA = """
+# Compact records retain keyed results and reassignment ancestry after gc moves message bodies.
+DELIVERY_FIELDS = "id, from_nick, idempotency_key, fingerprint, scope, state, previous_id, subject_source"
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(
   session_id TEXT PRIMARY KEY, nick TEXT NOT NULL, pid INTEGER NOT NULL, starttime TEXT NOT NULL,
@@ -223,6 +226,13 @@ CREATE INDEX IF NOT EXISTS messages_to ON messages(to_session, state);
 CREATE INDEX IF NOT EXISTS messages_from ON messages(from_session, created_ts);
 CREATE UNIQUE INDEX IF NOT EXISTS messages_key ON messages(from_nick, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS archived_deliveries(
+  id TEXT PRIMARY KEY, from_nick TEXT NOT NULL, idempotency_key TEXT, fingerprint TEXT NOT NULL,
+  scope TEXT NOT NULL, state TEXT NOT NULL, previous_id TEXT, subject_source TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS archived_deliveries_key ON archived_deliveries(from_nick, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+CREATE VIEW IF NOT EXISTS delivery_records AS
+  SELECT {DELIVERY_FIELDS} FROM messages UNION ALL SELECT {DELIVERY_FIELDS} FROM archived_deliveries;
 CREATE TABLE IF NOT EXISTS receipts(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, msg_id TEXT NOT NULL, mailbox TEXT NOT NULL,
   from_state TEXT, to_state TEXT NOT NULL, by_nick TEXT NOT NULL, by_session TEXT, via TEXT NOT NULL,
@@ -240,6 +250,20 @@ _DB_PATH: str | None = None
 
 def root() -> Path:
     return ensure_dir(hive_dir())
+
+
+def import_archived_deliveries(c: sqlite3.Connection) -> None:
+    """Backfill pre-upgrade archives once under the same writer lock used by send and gc."""
+    if c.execute("SELECT 1 FROM meta WHERE key='archived_deliveries_imported'").fetchone():
+        return
+    archive = root() / "archive.db"
+    if archive.is_file():
+        with contextlib.closing(sqlite3.connect(archive.resolve().as_uri() + "?mode=ro", uri=True)) as old:
+            if old.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
+                rows = old.execute(f"SELECT {DELIVERY_FIELDS} FROM messages ORDER BY rowid")
+                c.executemany(f"INSERT OR IGNORE INTO archived_deliveries ({DELIVERY_FIELDS}) "
+                              "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    c.execute("INSERT INTO meta VALUES('archived_deliveries_imported', '1')")
 
 
 def db() -> sqlite3.Connection:
@@ -267,6 +291,7 @@ def db() -> sqlite3.Connection:
         if c.execute("SELECT value FROM meta WHERE key='schema'").fetchone() is None:
             c.execute("INSERT INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
             c.execute("INSERT INTO meta VALUES('protocol', ?)", (PROTOCOL,))
+        import_archived_deliveries(c)
     for suffix in ("", "-wal", "-shm"):
         if sys.platform == "win32":
             if Path(path + suffix).exists():
@@ -782,6 +807,8 @@ def cmd_revoke(a) -> int:
 
 def poke_listener(sid: str) -> None:
     """Tell a running listener to re-read its session (it exits if the session ended)."""
+    if not hasattr(socket, "AF_UNIX"):
+        return
     with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
         c.settimeout(NOTIFY_TIMEOUT)
         c.connect(str(sock_path(sid)))
@@ -1028,23 +1055,51 @@ def cmd_send(a) -> int:
     body = a.body if a.body != "-" else sys.stdin.read()
     if len(body.encode("utf-8")) > max_body():
         raise HiveError(f"hive: body over {max_body()} bytes; send a path or a memory slug instead")
-    mtype = a.type
-    parent = None
-    if a.reply_to:
-        parent = find_own_msg(me, a.reply_to)
-        if a.type == "message":
-            mtype = "response"
-    hops = int(parent["hops"]) + 1 if parent else 0
-    if hops > max_hops():
-        raise HiveError(f"hive: hop limit {max_hops()} reached for conversation {parent['correlation_id']}; "
-                        "stop the exchange or escalate to the human", 5)
-    # HIVE-08: the default subject is generated metadata, never derived from the body. A subject the
-    # sending agent wrote is kept, marked subject_source=agent, and treated as untrusted text.
+    mtype = "response" if a.reply_to and a.type == "message" else a.type
+    # HIVE-08: the default subject is generated metadata, never derived from the body.
     subject = one_line(a.subject, MAX_SUBJECT) if a.subject else f"{mtype} from {me['nick']}"
     subject_source = "agent" if a.subject else "generated"
     t = now()
     ttl = max(_env_int("ISYMEM_HIVE_MIN_TTL", 60), min(int(a.ttl or DEFAULT_TTL), MAX_TTL))
     with tx() as c:
+        prev = None
+        if a.key:
+            prev = c.execute("SELECT * FROM delivery_records WHERE from_nick=? AND idempotency_key=? LIMIT 1",
+                             (me["nick"], a.key)).fetchone()
+        parent = None
+        if a.reply_to:
+            if prev:
+                # A retry only needs its original effective scope, even if the parent was archived.
+                parent = c.execute("SELECT scope FROM delivery_records WHERE id=?", (a.reply_to,)).fetchone()
+            else:
+                parent = find_own_msg(me, a.reply_to)
+        scope = (a.scope or (parent["scope"] if parent else "") or me["project"] or (me["scopes"] or [""])[0]).lower()
+        payload = {"to_nick": target_nick, "scope": scope, "type": mtype, "body": body,
+                   "in_reply_to": a.reply_to or None, "subject": a.subject or ""}
+        fingerprint = sha(canon(payload))
+        if prev:
+            ok, why = grant_check(me)
+            if not ok or not (prev["scope"] in me["scopes"] or "*" in me["scopes"]):
+                raise HiveError(f"hive: refused: {why or 'scope of prior delivery is not yours'}", 3)
+            # The old file-based store hashed its payload without a subject.
+            if prev["subject_source"] == "body" and not a.subject:
+                del payload["subject"]
+                fingerprint = sha(canon(payload))
+            if prev["fingerprint"] != fingerprint:
+                raise HiveError(f"hive: KEY CONFLICT: --key {a.key!r} was already used by {me['nick']} for a "
+                                f"different message ({prev['id']}, {prev['state']}). Nothing sent; use a new key.", 9)
+            if a.json:
+                print(json.dumps({"id": prev["id"], "to": target_nick, "state": prev["state"],
+                                  "notify": {}, "duplicate": True}))
+            else:
+                print(f"HIVE DUPLICATE id={prev['id']} state={prev['state']} (same --key and same content already "
+                      "stored; nothing re-sent)")
+            return 0
+
+        hops = int(parent["hops"]) + 1 if parent else 0
+        if hops > max_hops():
+            raise HiveError(f"hive: hop limit {max_hops()} reached for conversation {parent['correlation_id']}; "
+                            "stop the exchange or escalate to the human", 5)
         target = find_live_by_nick(target_nick, c)
         if target is None and a.allow_offline:
             cands = [s for s in list_sessions(c) if s["nick"] == target_nick and liveness(s) in ("stale", "dead")]
@@ -1054,23 +1109,10 @@ def cmd_send(a) -> int:
                             "Unregistered recipients are refused.", 3)
         if target["session_id"] == me["session_id"]:
             raise HiveError("hive: refusing to send to yourself", 3)
-        scope = (a.scope or (parent or {}).get("scope") or me["project"] or (me["scopes"] or [""])[0]).lower()
         ok, why = _allowed(me, target, scope)
         if not ok:
             log_event("rejected", frm=me["nick"], to=target_nick, reason=why)
             raise HiveError(f"hive: refused: {why}", 3)
-        fingerprint = sha(canon({"to_nick": target["nick"], "scope": scope, "type": mtype, "body": body,
-                                 "in_reply_to": parent["id"] if parent else None, "subject": a.subject or ""}))
-        if a.key:
-            prev = c.execute("SELECT * FROM messages WHERE from_nick=? AND idempotency_key=?",
-                             (me["nick"], a.key)).fetchone()
-            if prev is not None:
-                if prev["fingerprint"] != fingerprint:
-                    raise HiveError(f"hive: KEY CONFLICT: --key {a.key!r} was already used by {me['nick']} for a "
-                                    f"different message ({prev['id']}, {prev['state']}). Nothing sent; use a new key.", 9)
-                print(f"HIVE DUPLICATE id={prev['id']} state={prev['state']} (same --key and same content already "
-                      "stored; nothing re-sent)")
-                return 0
         # rate limit: counted and reserved inside the same write transaction (no check-then-write race)
         if not _rate_ok(c, me):
             raise HiveError(f"hive: rate limit ({rate_per_min()}/min) for {me['nick']}; try later", 6)
@@ -1144,14 +1186,13 @@ def effect_key(m: dict) -> str:
     """Stable key for the external side effects of a request, shared by every attempt and by every
     reassignment of it (follows previous_id to the original). Hive cannot make an external effect
     exactly-once; a worker that tags its effects with this key can detect an earlier attempt."""
-    root, seen = m, set()
-    while root.get("previous_id") and root["previous_id"] not in seen:
-        seen.add(root["previous_id"])
-        nxt = get_msg(root["previous_id"])
-        if not nxt:
-            break
-        root = nxt
-    return f"hive-{root['id']}"
+    root_id, previous, seen = m["id"], m.get("previous_id"), set()
+    while previous and previous not in seen:
+        seen.add(previous)
+        root_id = previous
+        row = db().execute("SELECT previous_id FROM delivery_records WHERE id=?", (previous,)).fetchone()
+        previous = row["previous_id"] if row else None
+    return f"hive-{root_id}"
 
 
 def acceptor_alive(m: dict, c=None) -> bool:
@@ -1426,6 +1467,8 @@ def cmd_gc(a) -> int:
                 (*TERMINAL, t - RETENTION))]
             for mid in old:
                 c.execute("INSERT INTO arch.messages SELECT * FROM main.messages WHERE id=?", (mid,))
+                c.execute(f"INSERT OR IGNORE INTO archived_deliveries ({DELIVERY_FIELDS}) "
+                          f"SELECT {DELIVERY_FIELDS} FROM main.messages WHERE id=?", (mid,))
                 c.execute("DELETE FROM main.messages WHERE id=?", (mid,))
                 stats["archived_msgs"] += 1
             for s in list_sessions(c):

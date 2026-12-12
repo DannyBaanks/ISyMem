@@ -210,6 +210,84 @@ class Hive07RateAndIdempotency(base.HiveBase):
         self.assertEqual(a2.run("send", "beta", "otro", "--key", "k3")["rc"], 9)
 
 
+
+class HiveArchiveRetention(base.HiveBase):
+    def age_terminal(self):
+        self.sql("UPDATE messages SET state_ts=state_ts-8*86400 "
+                 "WHERE state IN ('COMPLETED','FAILED','REJECTED','EXPIRED')")
+
+    def test_key_retries_during_gc_and_after_recipient_leaves(self):
+        sender = self.agent("sender", ["--project", "demo"])
+        worker = self.agent("worker", ["--project", "demo"])
+        args = ("send", "worker", "update label", "--key", "batch", "--json")
+        mid = json.loads(sender.ok(*args))["id"]
+        worker.ok("done", mid)
+        receipts = self.sql("SELECT COUNT(*) AS n FROM receipts")
+        self.age_terminal()
+
+        # Start gc and retry together on distinct harnesses. Either lock order
+        # must observe the original completed result, without a new receipt.
+        from concurrent.futures import ThreadPoolExecutor
+        gate = threading.Barrier(2)
+        def concurrent(agent, argv):
+            gate.wait(timeout=10)
+            return agent.ok(*argv)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            gc = pool.submit(concurrent, worker, ("gc",))
+            retry = pool.submit(concurrent, sender, args)
+            self.assertIn("archived_msgs=1", gc.result())
+            self.assertEqual(json.loads(retry.result())["state"], "COMPLETED")
+
+        worker.ok("leave")
+        replay = json.loads(sender.ok(*args))
+        self.assertEqual(replay, {"id": mid, "to": "worker", "state": "COMPLETED", "notify": {}, "duplicate": True})
+        self.assertEqual(sender.run("send", "worker", "different", "--key", "batch")["rc"], 9)
+        self.assertEqual(sender.run("send", "worker", "new", "--key", "new-key")["rc"], 3)
+        self.assertEqual(self.sql("SELECT COUNT(*) AS n FROM receipts"), receipts)
+        self.assertEqual(self.sql("SELECT id FROM messages"), [])
+        self.assertIn("problems=0", sender.ok("verify"))
+
+    def test_archived_reply_inherits_parent_scope_across_sessions(self):
+        scopes = ["--project", "demo", "--scope", "ops"]
+        sender = self.agent("sender", scopes)
+        worker = self.agent("worker", scopes)
+        parent = sent_id(sender.ok("send", "worker", "review", "--scope", "ops"))
+        reply = ("send", "sender", "reviewed", "--key", "answer", "--reply-to", parent, "--json")
+        mid = json.loads(worker.ok(*reply))["id"]
+        worker.ok("done", parent)
+        sender.ok("done", mid)
+        self.age_terminal()
+        sender.ok("gc")
+        sender.ok("leave")
+        worker.ok("leave")
+        worker.ok("join", "--nick", "worker", *scopes)
+        self.assertEqual(json.loads(worker.ok(*reply))["id"], mid)
+        self.assertEqual(worker.run(*reply, "--scope", "demo")["rc"], 9)
+        worker.ok("join", "--nick", "worker", "--project", "demo")
+        self.assertEqual(worker.run(*reply)["rc"], 3)
+
+    def test_upgrade_recovers_key_and_multihop_effect_from_existing_archive(self):
+        sender = self.agent("sender", ["--project", "demo"])
+        self.agent("first", ["--project", "demo"])
+        self.agent("second", ["--project", "demo"])
+        last = self.agent("last", ["--project", "demo"])
+        send = ("send", "first", "original", "--key", "origin", "--ttl", str(30 * 86400))
+        root = sent_id(sender.ok(*send))
+        middle = sent_id(sender.ok("reassign", root, "--to", "second"))
+        final = sent_id(sender.ok("reassign", middle, "--to", "last"))
+        self.age_terminal()
+        self.assertIn("archived_msgs=2", sender.ok("gc"))
+        self.assertIn("effect_key=hive-" + root, last.ok("read", final))
+
+        # Recreate the pre-upgrade main schema: only archive.db has the old rows.
+        self.sql("DROP VIEW delivery_records")
+        self.sql("DROP TABLE archived_deliveries")
+        self.sql("DELETE FROM meta WHERE key='archived_deliveries_imported'")
+        self.assertIn("effect_key=hive-" + root, last.ok("ack", final))
+        self.assertEqual(json.loads(sender.ok(*send, "--json"))["state"], "REJECTED")
+        self.assertEqual(self.sql("SELECT COUNT(*) AS n FROM archived_deliveries"), [{"n": 2}])
+        self.assertIn("problems=0", sender.ok("verify"))
+
 def events(path: Path) -> list[dict]:
     out = []
     for line in path.read_text().splitlines() if path.exists() else []:

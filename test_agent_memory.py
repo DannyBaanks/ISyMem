@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TOOL = Path(__file__).resolve().parent / "agent_memory.py"
@@ -152,6 +153,30 @@ class IsymemTest(unittest.TestCase):
         self.assertEqual(errors, [])
         lines = (self.mem / "MEMORY.md").read_text().splitlines()
         self.assertEqual(sorted(lines), sorted(f"- [M{i}](m{i}.md) — d" for i in range(12)))
+
+    def test_concurrent_writers_with_separate_state_dirs(self):
+        self.save("shared", "--name", "Shared", "--desc", "d")
+        if os.name == "nt":
+            # Also runs on Windows accounts without symlink creation rights.
+            alias = self.home / ".." / self.mem.name
+        else:
+            alias = self.home / "bank-link"
+            alias.symlink_to(self.mem, target_is_directory=True)
+        writers = range(16)
+
+        def save_entry_and_update(i):
+            env = {**self.env, "ISYMEM_DIR": str(alias if i % 2 else self.mem),
+                   "ISYMEM_STATE_DIR": str(self.state / str(i) if i else self.mem)}
+            self.run_cli("save", f"m{i}", "--name", f"M{i}", "--desc", "d", env=env)
+            self.run_cli("save", "shared", "--body", f"update [{i}]", env=env)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(save_entry_and_update, writers))
+        lines = (self.mem / "MEMORY.md").read_text(encoding="utf-8").splitlines()
+        self.assertCountEqual(lines, ["- [Shared](shared.md) — d"] +
+                              [f"- [M{i}](m{i}.md) — d" for i in writers])
+        updates = re.findall(r"update \[(\d+)\]", (self.mem / "shared.md").read_text(encoding="utf-8"))
+        self.assertCountEqual(updates, [str(i) for i in writers])
 
     def test_setup_inline_index_and_sync(self):
         (self.home / ".codex").mkdir()
